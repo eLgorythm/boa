@@ -8,7 +8,7 @@
 
 use crate::vm::{CallFrame, Stack, Vm};
 use boa_gc::{Gc, WeakGc};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub use crate::vm::CodeBlock;
 pub use crate::vm::inline_cache::{CacheEntry, InlineCache};
@@ -206,4 +206,18 @@ pub fn hot_code_block_handles() -> Vec<(Gc<CodeBlock>, String, u64)> {
         rows.dedup_by_key(|row| row.0.debug_id);
         rows
     })
+}
+
+/// Tier-up hook: (code block, OSR entry pc, register file) -> accumulator.
+/// Register layout: rc registers, accumulator at rc, 64 stack slots,
+/// stack pointer at rc+65, up to 32 arguments at rc+66.
+pub type TierUpHook = fn(&CodeBlock, u32, &[f64]) -> Option<f64>;
+thread_local! {
+    static TIER_UP_HOOK: Cell<Option<TierUpHook>> = const { Cell::new(None) };
+}
+pub fn register_tier_up_hook(hook: TierUpHook) {
+    TIER_UP_HOOK.with(|h| h.set(Some(hook)));
+}
+pub(crate) fn tier_up_hook() -> Option<TierUpHook> {
+    TIER_UP_HOOK.with(Cell::get)
 }
