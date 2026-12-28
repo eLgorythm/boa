@@ -6,10 +6,11 @@
 //! every item is a read accessor or a re-export.
 #![allow(missing_docs)]
 
-use crate::vm::{CallFrame, CodeBlock, Stack, Vm};
+use crate::vm::{CallFrame, Stack, Vm};
 use boa_gc::{Gc, WeakGc};
 use std::cell::RefCell;
 
+pub use crate::vm::CodeBlock;
 pub use crate::vm::inline_cache::{CacheEntry, InlineCache};
 pub use crate::vm::opcode::{
     Address, Bytecode, IndexOperand, Instruction, InstructionIterator, Opcode, RegisterOperand,
@@ -181,6 +182,28 @@ pub fn hot_code_blocks() -> Vec<(u64, String, u64)> {
             .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.2));
         rows.dedup_by_key(|row| row.0);
+        rows
+    })
+}
+
+/// Hot code block handles: (code block, name, hot_count), hottest first,
+/// deduplicated by debug_id. Weak registry upgraded; dead blocks pruned.
+#[must_use]
+pub fn hot_code_block_handles() -> Vec<(Gc<CodeBlock>, String, u64)> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.retain(|w| w.upgrade().is_some());
+        let mut rows: Vec<(Gc<CodeBlock>, String, u64)> = reg
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .map(|cb| {
+                let name = cb.name().to_std_string_escaped();
+                let hot = cb.jit_hot_count();
+                (cb, name, hot)
+            })
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        rows.dedup_by_key(|row| row.0.debug_id);
         rows
     })
 }
