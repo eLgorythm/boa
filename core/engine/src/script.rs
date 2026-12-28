@@ -162,6 +162,8 @@ impl Script {
             Gc::new(compiler.finish())
         };
 
+        #[cfg(feature = "jit-internals")]
+        crate::jit_internals::register_code_block(&cb);
         *self.inner.phase.borrow_mut() = ScriptPhase::Codeblock(cb.clone());
 
         Ok(cb)

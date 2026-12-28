@@ -172,6 +172,11 @@ pub struct CodeBlock {
     #[cfg(feature = "trace")]
     #[unsafe_ignore_trace]
     pub(crate) traced: Cell<bool>,
+
+    /// veyra-boa: entry + loop back-edge executions, for JIT tier-up.
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) hot_count: Cell<u64>,
 }
 
 /// ---- `CodeBlock` public API ----
@@ -204,6 +209,8 @@ impl CodeBlock {
             debug_id: CodeBlock::get_next_codeblock_id(),
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
+            #[cfg(feature = "jit-internals")]
+            hot_count: Cell::new(0),
         }
     }
 
@@ -211,6 +218,13 @@ impl CodeBlock {
     #[must_use]
     pub fn name(&self) -> &JsString {
         self.source_info.function_name()
+    }
+
+    /// veyra-boa: record one entry/back-edge execution.
+    #[cfg(feature = "jit-internals")]
+    #[inline]
+    pub(crate) fn bump_hot_count(&self) {
+        self.hot_count.set(self.hot_count.get().wrapping_add(1));
     }
 
     /// Retrieves the path of this code block.
@@ -1103,6 +1117,8 @@ pub(crate) fn create_function_object(
 
     let is_async = code.is_async();
     let is_generator = code.is_generator();
+    #[cfg(feature = "jit-internals")]
+    crate::jit_internals::register_code_block(&code);
     let function = OrdinaryFunction::new(
         code,
         context.vm.frame().environments.snapshot_for_closure(),
@@ -1171,6 +1187,8 @@ pub(crate) fn create_function_object_fast(code: Gc<CodeBlock>, context: &mut Con
 
     let is_async = code.is_async();
     let is_generator = code.is_generator();
+    #[cfg(feature = "jit-internals")]
+    crate::jit_internals::register_code_block(&code);
     let has_prototype_property = code.has_prototype_property();
     let function = OrdinaryFunction::new(
         code,

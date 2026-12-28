@@ -14,6 +14,10 @@ rust-version.workspace = true
 [features]
 default = ["float16", "xsum", "temporal"]
 
+# veyra-boa: expose VM internals for the external veyra-jit crate and
+# enable per-CodeBlock hot counters. Off by default; no JIT logic.
+jit-internals = []
+
 embedded_lz4 = ["boa_macros/embedded_lz4", "lz4_flex"]
 
 # Replace the NaN-boxing implementation of `JsValueInner` with an

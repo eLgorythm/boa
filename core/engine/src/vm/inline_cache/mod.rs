@@ -17,7 +17,8 @@ pub(crate) const PIC_CAPACITY: usize = 4;
 
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
 #[derive(Clone, Debug, Trace, Finalize)]
-pub(crate) struct CacheEntry {
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+pub struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
     #[unsafe_ignore_trace]
@@ -26,7 +27,8 @@ pub(crate) struct CacheEntry {
 
 /// An inline cache entry for a property access.
 #[derive(Clone, Debug, Trace, Finalize)]
-pub(crate) struct InlineCache {
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+pub struct InlineCache {
     /// The property that is accessed.
     pub(crate) name: JsString,
 

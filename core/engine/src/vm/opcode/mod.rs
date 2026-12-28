@@ -183,22 +183,24 @@ impl BytecodeEmitter {
 
 #[derive(Clone, Debug, Default)]
 /// The bytecode representation of a codeblock.
-pub(crate) struct Bytecode {
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+pub struct Bytecode {
     pub(crate) bytes: Box<[u8]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 /// An address is a bytecode offset, displayed as hexadecimal.
-pub(crate) struct Address(u32);
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+pub struct Address(u32);
 
 impl Address {
     /// Create a new [`Address`] from a u32 value.
-    pub(crate) const fn new(value: u32) -> Self {
+    pub const fn new(value: u32) -> Self {
         Self(value)
     }
 
     /// Returns the inner `u32` value.
-    pub(crate) const fn as_u32(self) -> u32 {
+    pub const fn as_u32(self) -> u32 {
         self.0
     }
 }
@@ -232,7 +234,8 @@ impl std::fmt::Display for Address {
 
 #[derive(Debug, Clone, Copy)]
 /// A register operand is a register index used in bytecode instructions.
-pub(crate) struct RegisterOperand(u32);
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+pub struct RegisterOperand(u32);
 
 impl RegisterOperand {
     /// Create a new [`RegisterOperand`] from a u32 value.
@@ -280,7 +283,8 @@ impl std::fmt::Display for RegisterOperand {
 
 #[derive(Debug, Clone, Copy)]
 /// A index operand is e.g. an index into the constant pool
-pub(crate) struct IndexOperand(u32);
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+pub struct IndexOperand(u32);
 
 impl IndexOperand {
     /// Create a new [`IndexOperand`] from a u32 value.
@@ -364,7 +368,8 @@ macro_rules! generate_opcodes {
         /// The opcodes of the vm.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
-        pub(crate) enum Opcode {
+        #[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+        pub enum Opcode {
             $(
                 $(#[$comment $($args)*])*
                 $Variant
@@ -476,7 +481,10 @@ macro_rules! generate_opcodes {
             )?
         )*
 
-        pub(crate) enum Instruction {
+        #[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+        #[allow(missing_docs)]
+        #[cfg_attr(feature = "jit-internals", allow(missing_debug_implementations))]
+        pub enum Instruction {
             $(
                 $Variant $({
                     $(
@@ -512,7 +520,9 @@ macro_rules! generate_opcodes {
 
 /// Iterator over the instructions in the compact bytecode.
 // #[derive(Debug, Clone)]
-pub(crate) struct InstructionIterator<'bytecode> {
+#[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+#[cfg_attr(feature = "jit-internals", allow(missing_debug_implementations))]
+pub struct InstructionIterator<'bytecode> {
     bytes: &'bytecode Bytecode,
     pc: usize,
 }
@@ -523,14 +533,16 @@ impl<'bytecode> InstructionIterator<'bytecode> {
     /// Create a new [`InstructionIterator`] from bytecode array.
     #[inline]
     #[must_use]
-    pub(crate) const fn new(bytes: &'bytecode Bytecode) -> Self {
+    #[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+    pub const fn new(bytes: &'bytecode Bytecode) -> Self {
         Self { bytes, pc: 0 }
     }
 
     /// Get the current program counter.
     #[inline]
     #[must_use]
-    pub(crate) const fn pc(&self) -> usize {
+    #[cfg_attr(not(feature = "jit-internals"), allow(unreachable_pub))]
+    pub const fn pc(&self) -> usize {
         self.pc
     }
 }

@@ -20,6 +20,8 @@ impl IncrementLoopIteration {
         }
 
         frame.loop_iteration_count = previous_iteration_count.wrapping_add(1);
+        #[cfg(feature = "jit-internals")]
+        frame.code_block.bump_hot_count();
         Ok(())
     }
 }

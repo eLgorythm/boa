@@ -46,7 +46,7 @@ pub(crate) use code_block::GlobalFunctionBinding;
 mod call_frame;
 mod code_block;
 mod completion_record;
-mod inline_cache;
+pub(crate) mod inline_cache;
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -121,6 +121,12 @@ pub struct Vm {
 ///           └─ fp                              └─ rp
 /// ```
 #[derive(Clone, Debug, Trace, Finalize)]
+#[cfg(feature = "jit-internals")]
+pub struct Stack {
+    stack: Vec<JsValue>,
+}
+#[derive(Clone, Debug, Trace, Finalize)]
+#[cfg(not(feature = "jit-internals"))]
 pub(crate) struct Stack {
     stack: Vec<JsValue>,
 }
@@ -615,6 +621,8 @@ impl Vm {
         self.shadow_stack
             .push_bytecode(current_pc, frame.code_block().source_info.clone());
 
+        #[cfg(feature = "jit-internals")]
+        frame.code_block.bump_hot_count();
         self.frames.push(frame);
     }
 

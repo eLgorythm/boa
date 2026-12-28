@@ -104,6 +104,10 @@ pub mod symbol;
 pub mod value;
 pub mod vm;
 
+/// veyra-boa fork surface for the external `veyra-jit` crate.
+#[cfg(feature = "jit-internals")]
+pub mod jit_internals;
+
 mod host_defined;
 mod sys;
 
