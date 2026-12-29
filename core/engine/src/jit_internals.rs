@@ -223,3 +223,25 @@ pub fn register_tier_up_hook(hook: TierUpHook) {
 pub(crate) fn tier_up_hook() -> Option<TierUpHook> {
     TIER_UP_HOOK.with(Cell::get)
 }
+
+/// Root map at tier-up entry: bit i set = slot i holds a non-numeric
+/// (masked NaN in the native register file); the original JsValue clones
+/// held by the VM frame during the native run are the GC roots. Native
+/// code never holds GC pointers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RootMap { pub regs: u64, pub args: u32, pub stack: u64 }
+thread_local! {
+    static CURRENT_ROOT_MAP: Cell<Option<RootMap>> = const { Cell::new(None) };
+}
+pub fn set_current_root_map(map: Option<RootMap>) {
+    CURRENT_ROOT_MAP.with(|c| c.set(map));
+}
+#[must_use]
+pub fn current_root_map() -> Option<RootMap> {
+    CURRENT_ROOT_MAP.with(Cell::get)
+}
+/// Safepoint root hook: force a collection while the current root map
+/// describes the masked slots and the caller frame holds the originals.
+pub fn jit_force_gc() {
+    boa_gc::force_collect();
+}

@@ -40,11 +40,17 @@ impl IncrementLoopIteration {
                                 if let Some(n) = v.as_number() { regs[i] = n; }
                             }
                         }
+                        // Argument originals are GC roots for the native run.
+                        let mut orig_args: Vec<Option<crate::JsValue>> = Vec::new();
                         for (j, idx) in frame.arguments_range().enumerate() {
-                            if let Some(n) = context.vm.stack.stack.get(idx).and_then(crate::JsValue::as_number) {
+                            let v = context.vm.stack.stack.get(idx).cloned();
+                            if let Some(n) = v.as_ref().and_then(crate::JsValue::as_number) {
                                 regs[rc + 66 + j] = n;
                             }
+                            orig_args.push(v);
                         }
+                        let _roots = (&orig, &orig_args);
+                        regs[rc + 65] = frame.argument_count as f64;
                         match hook(&frame.code_block, frame.pc, &mut regs) {
                             crate::jit_internals::TierUpOutcome::Completed(acc) => {
                                 let ret_pc = crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
