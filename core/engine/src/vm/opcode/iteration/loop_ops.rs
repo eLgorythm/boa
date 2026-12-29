@@ -30,7 +30,7 @@ impl IncrementLoopIteration {
                     if frame.argument_count <= 32 && rc <= 64 {
                         // Guard mask: non-numeric slots (incl. undefined)
                         // are NaN-masked; originals kept for restore.
-                        let mut regs = vec![0.0f64; rc + 98];
+                        let mut regs = vec![0.0f64; rc + 100];
                         for r in regs.iter_mut().take(rc) { *r = f64::NAN; }
                         for r in regs.iter_mut().skip(rc + 66) { *r = f64::NAN; }
                         let mut orig: Vec<Option<crate::JsValue>> = vec![None; rc];
@@ -51,6 +51,7 @@ impl IncrementLoopIteration {
                         }
                         let _roots = (&orig, &orig_args);
                         regs[rc + 65] = frame.argument_count as f64;
+                        crate::jit_internals::set_helper_template(Some(context.intrinsics().templates().ordinary_object().clone()));
                         match hook(&frame.code_block, frame.pc, &mut regs) {
                             crate::jit_internals::TierUpOutcome::Completed(acc) => {
                                 let ret_pc = crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
@@ -68,9 +69,11 @@ impl IncrementLoopIteration {
                                     // NaN slot + non-numeric original = mask,
                                     // keep original; NaN written by native
                                     // over a numeric original is a real NaN.
-                                    let v = if regs[i].is_nan()
-                                        && orig[i].as_ref().is_some_and(|o| o.as_number().is_none()) {
-                                        orig[i].clone().unwrap_or_else(crate::JsValue::undefined)
+                                    let v = if regs[i].is_nan() {
+                                        if let Some(h) = crate::jit_internals::helper_root(i) { h }
+                                        else if orig[i].as_ref().is_some_and(|o| o.as_number().is_none()) {
+                                            orig[i].clone().unwrap_or_else(crate::JsValue::undefined)
+                                        } else { regs[i].into() }
                                     } else { regs[i].into() };
                                     context.vm.stack.set_register(&frame, i, v);
                                 }
@@ -78,6 +81,7 @@ impl IncrementLoopIteration {
                             }
                             crate::jit_internals::TierUpOutcome::Bail => {}
                         }
+                        crate::jit_internals::clear_helper_roots();
                     }
                 }
             }

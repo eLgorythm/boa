@@ -245,3 +245,36 @@ pub fn current_root_map() -> Option<RootMap> {
 pub fn jit_force_gc() {
     boa_gc::force_collect();
 }
+
+/// Runtime-helper roots: objects allocated by native helper calls live
+/// here (indexed by destination register) until deopt restore or the
+/// native run ends. Native code holds only the masked NaN slot.
+thread_local! {
+    static HELPER_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
+    static HELPER_TEMPLATE: RefCell<Option<crate::object::shape::shared_shape::template::ObjectTemplate>> = const { RefCell::new(None) };
+}
+pub(crate) fn set_helper_template(t: Option<crate::object::shape::shared_shape::template::ObjectTemplate>) {
+    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = t);
+    HELPER_ROOTS.with(|r| r.borrow_mut().clear());
+}
+/// Allocate an empty ordinary object into helper root `dst`.
+pub fn jit_alloc_empty_object(dst: usize) {
+    let obj = HELPER_TEMPLATE.with(|c| {
+        c.borrow().as_ref().map(|t| t.create(crate::builtins::OrdinaryObject, Vec::default()))
+    });
+    if let Some(o) = obj {
+        HELPER_ROOTS.with(|r| {
+            let mut roots = r.borrow_mut();
+            if roots.len() <= dst { roots.resize_with(dst + 1, || None); }
+            roots[dst] = Some(o.into());
+        });
+    }
+}
+#[must_use]
+pub fn helper_root(dst: usize) -> Option<crate::JsValue> {
+    HELPER_ROOTS.with(|r| r.borrow().get(dst).cloned().flatten())
+}
+pub(crate) fn clear_helper_roots() {
+    HELPER_ROOTS.with(|r| r.borrow_mut().clear());
+    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = None);
+}
