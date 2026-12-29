@@ -277,4 +277,37 @@ pub fn helper_root(dst: usize) -> Option<crate::JsValue> {
 pub(crate) fn clear_helper_roots() {
     HELPER_ROOTS.with(|r| r.borrow_mut().clear());
     HELPER_TEMPLATE.with(|c| *c.borrow_mut() = None);
+    ENTRY_ROOTS.with(|r| r.borrow_mut().clear());
+}
+
+/// Masked-NaN payload roots (Fase 3): native slots hold a quiet NaN whose
+/// payload encodes the root: kind 1 = helper root index, 2 = entry root
+/// index (regs 0..64, args 64..96, accumulator 96), 3 = undefined.
+/// Copies (Move/Push/Pop/SetAccumulator) preserve the payload, so object
+/// identity survives Completed escape and deopt restore. Native code
+/// still never holds a GC pointer.
+pub const MASKED_NAN_BASE: u64 = 0x7ff8_0000_0000_0000;
+#[must_use]
+pub fn masked_nan(kind: u64, index: usize) -> f64 {
+    f64::from_bits(MASKED_NAN_BASE | (kind << 20) | (index as u64 & 0xF_FFFF))
+}
+thread_local! {
+    static ENTRY_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
+}
+pub(crate) fn set_entry_roots(roots: Vec<Option<crate::JsValue>>) {
+    ENTRY_ROOTS.with(|r| *r.borrow_mut() = roots);
+}
+/// Decode a masked-NaN slot back to its rooted JsValue, if it is one.
+#[must_use]
+pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
+    let bits = v.to_bits();
+    if bits & 0xFFFF_FFF0_0000_0000 != MASKED_NAN_BASE { return None; }
+    let kind = (bits >> 20) & 0xF;
+    let index = (bits & 0xF_FFFF) as usize;
+    match kind {
+        1 => helper_root(index),
+        2 => ENTRY_ROOTS.with(|r| r.borrow().get(index).cloned().flatten()),
+        3 => Some(crate::JsValue::undefined()),
+        _ => None,
+    }
 }

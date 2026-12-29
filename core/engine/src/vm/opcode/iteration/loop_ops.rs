@@ -34,10 +34,12 @@ impl IncrementLoopIteration {
                         for r in regs.iter_mut().take(rc) { *r = f64::NAN; }
                         for r in regs.iter_mut().skip(rc + 66) { *r = f64::NAN; }
                         let mut orig: Vec<Option<crate::JsValue>> = vec![None; rc];
+                        let mut entry_roots: Vec<Option<crate::JsValue>> = vec![None; 97];
                         for i in 0..rc {
                             if let Some(v) = context.vm.stack.get_register(&frame, i) {
                                 orig[i] = Some(v.clone());
                                 if let Some(n) = v.as_number() { regs[i] = n; }
+                                else { regs[i] = crate::jit_internals::masked_nan(2, i); entry_roots[i] = Some(v.clone()); }
                             }
                         }
                         // Argument originals are GC roots for the native run.
@@ -46,10 +48,17 @@ impl IncrementLoopIteration {
                             let v = context.vm.stack.stack.get(idx).cloned();
                             if let Some(n) = v.as_ref().and_then(crate::JsValue::as_number) {
                                 regs[rc + 66 + j] = n;
+                            } else if v.is_some() {
+                                regs[rc + 66 + j] = crate::jit_internals::masked_nan(2, 64 + j);
+                                entry_roots[64 + j] = v.clone();
                             }
                             orig_args.push(v);
                         }
                         let _roots = (&orig, &orig_args);
+                        // Accumulator entry root (index 96) for deopt restore.
+                        entry_roots[96] = Some(context.vm.get_return_value());
+                        regs[rc] = crate::jit_internals::masked_nan(2, 96);
+                        crate::jit_internals::set_entry_roots(entry_roots);
                         regs[rc + 65] = frame.argument_count as f64;
                         crate::jit_internals::set_helper_template(Some(context.intrinsics().templates().ordinary_object().clone()));
                         match hook(&frame.code_block, frame.pc, &mut regs) {
@@ -58,7 +67,10 @@ impl IncrementLoopIteration {
                                     .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::Return))
                                     .map(|(pc, _, _)| pc as u32);
                                 if let Some(ret_pc) = ret_pc {
-                                    context.vm.set_return_value(acc.into());
+                                    // Completed escape: decode masked acc root.
+                                    let v = crate::jit_internals::decode_masked(acc)
+                                        .unwrap_or_else(|| acc.into());
+                                    context.vm.set_return_value(v);
                                     context.vm.frame_mut().pc = ret_pc;
                                 }
                             }
@@ -69,13 +81,28 @@ impl IncrementLoopIteration {
                                     // NaN slot + non-numeric original = mask,
                                     // keep original; NaN written by native
                                     // over a numeric original is a real NaN.
-                                    let v = if regs[i].is_nan() {
-                                        if let Some(h) = crate::jit_internals::helper_root(i) { h }
-                                        else if orig[i].as_ref().is_some_and(|o| o.as_number().is_none()) {
-                                            orig[i].clone().unwrap_or_else(crate::JsValue::undefined)
-                                        } else { regs[i].into() }
+                                    let v = if let Some(d) = crate::jit_internals::decode_masked(regs[i]) { d }
+                                    else if regs[i].is_nan() && orig[i].as_ref().is_some_and(|o| o.as_number().is_none()) {
+                                        orig[i].clone().unwrap_or_else(crate::JsValue::undefined)
                                     } else { regs[i].into() };
                                     context.vm.stack.set_register(&frame, i, v);
+                                }
+                                // Restore accumulator + operand stack slots
+                                // written above the entry depth, then pc.
+                                let acc_v = crate::jit_internals::decode_masked(regs[rc])
+                                    .unwrap_or_else(|| regs[rc].into());
+                                context.vm.set_return_value(acc_v);
+                                let sp = regs[rc + 65];
+                                if sp.is_finite() && sp > frame.argument_count as f64 {
+                                    let depth = ((sp as usize) - frame.argument_count as usize).min(64);
+                                    let base = frame.rp as usize + rc;
+                                    context.vm.stack.stack.truncate(base);
+                                    for k in 0..depth {
+                                        let slot = regs[rc + 1 + frame.argument_count as usize + k];
+                                        let v = crate::jit_internals::decode_masked(slot)
+                                            .unwrap_or_else(|| slot.into());
+                                        context.vm.stack.stack.push(v);
+                                    }
                                 }
                                 context.vm.frame_mut().pc = deopt_pc;
                             }
