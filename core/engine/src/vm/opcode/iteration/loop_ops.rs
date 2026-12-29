@@ -30,7 +30,7 @@ impl IncrementLoopIteration {
                     if frame.argument_count <= 32 && rc <= 64 {
                         // Guard mask: non-numeric slots (incl. undefined)
                         // are NaN-masked; originals kept for restore.
-                        let mut regs = vec![0.0f64; rc + 100];
+                        let mut regs = vec![0.0f64; crate::jit_internals::register_file_len(rc)];
                         for r in regs.iter_mut().take(rc) { *r = f64::NAN; }
                         for r in regs.iter_mut().skip(rc + 66) { *r = f64::NAN; }
                         let mut orig: Vec<Option<crate::JsValue>> = vec![None; rc];

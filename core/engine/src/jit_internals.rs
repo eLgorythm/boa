@@ -229,7 +229,16 @@ pub(crate) fn tier_up_hook() -> Option<TierUpHook> {
 /// held by the VM frame during the native run are the GC roots. Native
 /// code never holds GC pointers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RootMap { pub regs: u64, pub args: u32, pub stack: u64 }
+pub struct RootMap { pub regs: u64, pub args: u32, pub stack: u64, pub acc: bool }
+/// Register-file contract: native code may touch rc+VISIBLE slots
+/// (acc, 64 stack, sp/argc, 32 args, deopt pc, safepoint counter);
+/// allocating only rc+98 would put the last two slots out of bounds.
+pub const VISIBLE_REGISTER_FILE_EXTRA: usize = 100;
+pub const DEOPT_PC_OFFSET: usize = 98;
+#[must_use]
+pub const fn register_file_len(register_count: usize) -> usize {
+    register_count + VISIBLE_REGISTER_FILE_EXTRA
+}
 thread_local! {
     static CURRENT_ROOT_MAP: Cell<Option<RootMap>> = const { Cell::new(None) };
 }
@@ -259,14 +268,23 @@ pub(crate) fn set_helper_template(t: Option<crate::object::shape::shared_shape::
 }
 /// Allocate an empty ordinary object into helper root `dst`.
 pub fn jit_alloc_empty_object(dst: usize) {
+    jit_alloc_empty_object_two(dst, None);
+}
+/// Allocate one empty ordinary object rooted under two destination
+/// slots (same JsValue clone = same identity), e.g. an allocation
+/// immediately copied to a second register.
+pub fn jit_alloc_empty_object_two(dst: usize, dst2: Option<usize>) {
     let obj = HELPER_TEMPLATE.with(|c| {
         c.borrow().as_ref().map(|t| t.create(crate::builtins::OrdinaryObject, Vec::default()))
     });
     if let Some(o) = obj {
+        let v: crate::JsValue = o.into();
         HELPER_ROOTS.with(|r| {
             let mut roots = r.borrow_mut();
-            if roots.len() <= dst { roots.resize_with(dst + 1, || None); }
-            roots[dst] = Some(o.into());
+            for d in std::iter::once(dst).chain(dst2) {
+                if roots.len() <= d { roots.resize_with(d + 1, || None); }
+                roots[d] = Some(v.clone());
+            }
         });
     }
 }
@@ -297,12 +315,19 @@ thread_local! {
 pub(crate) fn set_entry_roots(roots: Vec<Option<crate::JsValue>>) {
     ENTRY_ROOTS.with(|r| *r.borrow_mut() = roots);
 }
+/// Masked-NaN kind of a slot, if it is one: 1 helper, 2 entry,
+/// 3 undefined. A plain numeric NaN returns None.
+#[must_use]
+pub fn masked_kind(v: f64) -> Option<u64> {
+    let bits = v.to_bits();
+    if bits & 0xFFFF_FFF0_0000_0000 != MASKED_NAN_BASE { return None; }
+    match (bits >> 20) & 0xF { k @ 1..=3 => Some(k), _ => None }
+}
 /// Decode a masked-NaN slot back to its rooted JsValue, if it is one.
 #[must_use]
 pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
     let bits = v.to_bits();
-    if bits & 0xFFFF_FFF0_0000_0000 != MASKED_NAN_BASE { return None; }
-    let kind = (bits >> 20) & 0xF;
+    let kind = masked_kind(v)?;
     let index = (bits & 0xF_FFFF) as usize;
     match kind {
         1 => helper_root(index),
