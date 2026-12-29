@@ -211,7 +211,9 @@ pub fn hot_code_block_handles() -> Vec<(Gc<CodeBlock>, String, u64)> {
 /// Tier-up hook: (code block, OSR entry pc, register file) -> accumulator.
 /// Register layout: rc registers, accumulator at rc, 64 stack slots,
 /// stack pointer at rc+65, up to 32 arguments at rc+66.
-pub type TierUpHook = fn(&CodeBlock, u32, &[f64]) -> Option<f64>;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TierUpOutcome { Completed(f64), Deopt(u32), Bail }
+pub type TierUpHook = fn(&CodeBlock, u32, &mut [f64]) -> TierUpOutcome;
 thread_local! {
     static TIER_UP_HOOK: Cell<Option<TierUpHook>> = const { Cell::new(None) };
 }
