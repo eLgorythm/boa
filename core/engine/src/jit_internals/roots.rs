@@ -1,0 +1,117 @@
+//! Root map, helper/entry roots, masked-NaN payloads (split from jit_internals.rs, no logic change).
+#![allow(missing_docs)]
+
+use std::cell::{Cell, RefCell};
+
+/// Root map at tier-up entry: bit i set = slot i holds a non-numeric
+/// (masked NaN in the native register file); the original JsValue clones
+/// held by the VM frame during the native run are the GC roots. Native
+/// code never holds GC pointers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RootMap { pub regs: u64, pub args: u32, pub stack: u64, pub acc: bool }
+/// Register-file contract: native code may touch rc+VISIBLE slots
+/// (acc, 64 stack, sp/argc, 32 args, deopt pc, safepoint counter);
+/// allocating only rc+98 would put the last two slots out of bounds.
+pub const VISIBLE_REGISTER_FILE_EXTRA: usize = 100;
+pub const DEOPT_PC_OFFSET: usize = 98;
+#[must_use]
+pub const fn register_file_len(register_count: usize) -> usize {
+    register_count + VISIBLE_REGISTER_FILE_EXTRA
+}
+thread_local! {
+    static CURRENT_ROOT_MAP: Cell<Option<RootMap>> = const { Cell::new(None) };
+}
+pub fn set_current_root_map(map: Option<RootMap>) {
+    CURRENT_ROOT_MAP.with(|c| c.set(map));
+}
+#[must_use]
+pub fn current_root_map() -> Option<RootMap> {
+    CURRENT_ROOT_MAP.with(Cell::get)
+}
+/// Safepoint root hook: force a collection while the current root map
+/// describes the masked slots and the caller frame holds the originals.
+pub fn jit_force_gc() {
+    boa_gc::force_collect();
+}
+
+/// Runtime-helper roots: objects allocated by native helper calls live
+/// here (indexed by destination register) until deopt restore or the
+/// native run ends. Native code holds only the masked NaN slot.
+thread_local! {
+    static HELPER_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
+    static HELPER_TEMPLATE: RefCell<Option<crate::object::shape::shared_shape::template::ObjectTemplate>> = const { RefCell::new(None) };
+}
+pub(crate) fn set_helper_template(t: Option<crate::object::shape::shared_shape::template::ObjectTemplate>) {
+    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = t);
+    HELPER_ROOTS.with(|r| r.borrow_mut().clear());
+}
+/// Allocate an empty ordinary object into helper root `dst`.
+pub fn jit_alloc_empty_object(dst: usize) {
+    jit_alloc_empty_object_two(dst, None);
+}
+/// Allocate one empty ordinary object rooted under two destination
+/// slots (same JsValue clone = same identity), e.g. an allocation
+/// immediately copied to a second register.
+pub fn jit_alloc_empty_object_two(dst: usize, dst2: Option<usize>) {
+    let obj = HELPER_TEMPLATE.with(|c| {
+        c.borrow().as_ref().map(|t| t.create(crate::builtins::OrdinaryObject, Vec::default()))
+    });
+    if let Some(o) = obj {
+        let v: crate::JsValue = o.into();
+        HELPER_ROOTS.with(|r| {
+            let mut roots = r.borrow_mut();
+            for d in std::iter::once(dst).chain(dst2) {
+                if roots.len() <= d { roots.resize_with(d + 1, || None); }
+                roots[d] = Some(v.clone());
+            }
+        });
+    }
+}
+#[must_use]
+pub fn helper_root(dst: usize) -> Option<crate::JsValue> {
+    HELPER_ROOTS.with(|r| r.borrow().get(dst).cloned().flatten())
+}
+pub(crate) fn clear_helper_roots() {
+    HELPER_ROOTS.with(|r| r.borrow_mut().clear());
+    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = None);
+    ENTRY_ROOTS.with(|r| r.borrow_mut().clear());
+}
+
+/// Masked-NaN payload roots (Fase 3): native slots hold a quiet NaN whose
+/// payload encodes the root: kind 1 = helper root index, 2 = entry root
+/// index (regs 0..64, args 64..96, accumulator 96), 3 = undefined.
+/// Copies (Move/Push/Pop/SetAccumulator) preserve the payload, so object
+/// identity survives Completed escape and deopt restore. Native code
+/// still never holds a GC pointer.
+pub const MASKED_NAN_BASE: u64 = 0x7ff8_0000_0000_0000;
+#[must_use]
+pub fn masked_nan(kind: u64, index: usize) -> f64 {
+    f64::from_bits(MASKED_NAN_BASE | (kind << 20) | (index as u64 & 0xF_FFFF))
+}
+thread_local! {
+    static ENTRY_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
+}
+pub(crate) fn set_entry_roots(roots: Vec<Option<crate::JsValue>>) {
+    ENTRY_ROOTS.with(|r| *r.borrow_mut() = roots);
+}
+/// Masked-NaN kind of a slot, if it is one: 1 helper, 2 entry,
+/// 3 undefined. A plain numeric NaN returns None.
+#[must_use]
+pub fn masked_kind(v: f64) -> Option<u64> {
+    let bits = v.to_bits();
+    if bits & 0xFFFF_FFF0_0000_0000 != MASKED_NAN_BASE { return None; }
+    match (bits >> 20) & 0xF { k @ 1..=3 => Some(k), _ => None }
+}
+/// Decode a masked-NaN slot back to its rooted JsValue, if it is one.
+#[must_use]
+pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
+    let bits = v.to_bits();
+    let kind = masked_kind(v)?;
+    let index = (bits & 0xF_FFFF) as usize;
+    match kind {
+        1 => helper_root(index),
+        2 => ENTRY_ROOTS.with(|r| r.borrow().get(index).cloned().flatten()),
+        3 => Some(crate::JsValue::undefined()),
+        _ => None,
+    }
+}
