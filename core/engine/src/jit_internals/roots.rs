@@ -143,3 +143,5 @@ pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
         _ => None,
     }
 }
+#[must_use]
+pub fn helper_roots_len() -> usize { HELPER_ROOTS.with(|r| r.borrow().len()) }

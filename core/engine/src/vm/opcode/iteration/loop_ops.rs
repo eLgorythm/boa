@@ -23,7 +23,17 @@ impl IncrementLoopIteration {
         #[cfg(feature = "jit-internals")]
         {
             frame.code_block.bump_hot_count();
-            if frame.code_block.jit_hot_count() == 1000 {
+            // A11 retry: a bail at hot==1000 (e.g. masked argument
+            // that later becomes numeric) must not blacklist the
+            // function forever; retry every 1000 hot until a tier
+            // actually runs (Completed/Deopt), then stop.
+            thread_local! {
+                static JIT_DONE: std::cell::RefCell<std::collections::HashSet<u64>> =
+                    std::cell::RefCell::new(std::collections::HashSet::new());
+            }
+            let hot = frame.code_block.jit_hot_count();
+            let jit_done = JIT_DONE.with(|d| d.borrow().contains(&frame.code_block.debug_id));
+            if hot >= 1000 && hot % 1000 == 0 && !jit_done {
                 if let Some(hook) = crate::jit_internals::tier_up_hook() {
                     let frame = context.vm.frame().clone();
                     let rc = frame.code_block.register_count as usize;
@@ -39,6 +49,10 @@ impl IncrementLoopIteration {
                             if let Some(v) = context.vm.stack.get_register(&frame, i) {
                                 orig[i] = Some(v.clone());
                                 if let Some(n) = v.as_number() { regs[i] = n; }
+                                // A15: undefined encodes as kind-3 so
+                                // native StrictEq vs void 0 matches;
+                                // entry-root kind-2 never equals it.
+                                else if v.is_undefined() { regs[i] = crate::jit_internals::masked_nan(3, 0); }
                                 else { regs[i] = crate::jit_internals::masked_nan(2, i); entry_roots[i] = Some(v.clone()); }
                             }
                         }
@@ -48,6 +62,8 @@ impl IncrementLoopIteration {
                             let v = context.vm.stack.stack.get(idx).cloned();
                             if let Some(n) = v.as_ref().and_then(crate::JsValue::as_number) {
                                 regs[rc + 66 + j] = n;
+                            } else if v.as_ref().is_some_and(crate::JsValue::is_undefined) {
+                                regs[rc + 66 + j] = crate::jit_internals::masked_nan(3, 0);
                             } else if v.is_some() {
                                 regs[rc + 66 + j] = crate::jit_internals::masked_nan(2, 64 + j);
                                 entry_roots[64 + j] = v.clone();
@@ -133,6 +149,9 @@ impl IncrementLoopIteration {
                                 context.vm.frame_mut().pc = deopt_pc;
                             }
                             crate::jit_internals::TierUpOutcome::Bail => {}
+                        }
+                        if !matches!(outcome, crate::jit_internals::TierUpOutcome::Bail) {
+                            JIT_DONE.with(|d| { d.borrow_mut().insert(frame.code_block.debug_id); });
                         }
                         crate::jit_internals::clear_helper_roots();
                         crate::jit_internals::restore_roots_snapshot(roots_snapshot);

@@ -151,7 +151,7 @@ impl CacheEntry {
 }
 
 thread_local! {
-    static REGISTRY: RefCell<Vec<WeakGc<CodeBlock>>> = const { RefCell::new(Vec::new()) };
+    static REGISTRY: RefCell<std::collections::HashMap<u64, WeakGc<CodeBlock>>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// Called when a function object is created; weak, so dead code blocks
@@ -159,9 +159,8 @@ thread_local! {
 pub(crate) fn register_code_block(code: &Gc<CodeBlock>) {
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
-        if !reg.iter().any(|w| w.upgrade().is_some_and(|cb| cb.debug_id == code.debug_id)) {
-            reg.push(WeakGc::new(code));
-        }
+        // A14: O(1) dedup by debug_id, was O(n) scan per registration.
+        reg.entry(code.debug_id).or_insert_with(|| WeakGc::new(code));
     });
 }
 
@@ -170,9 +169,9 @@ pub(crate) fn register_code_block(code: &Gc<CodeBlock>) {
 pub fn hot_code_blocks() -> Vec<(u64, String, u64)> {
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
-        reg.retain(|w| w.upgrade().is_some());
+        reg.retain(|_, w| w.upgrade().is_some());
         let mut rows: Vec<(u64, String, u64)> = reg
-            .iter()
+            .values()
             .filter_map(|w| w.upgrade())
             .map(|cb| (cb.debug_id, cb.name().to_std_string_escaped(), cb.jit_hot_count()))
             .collect();
@@ -188,9 +187,9 @@ pub fn hot_code_blocks() -> Vec<(u64, String, u64)> {
 pub fn hot_code_block_handles() -> Vec<(Gc<CodeBlock>, String, u64)> {
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
-        reg.retain(|w| w.upgrade().is_some());
+        reg.retain(|_, w| w.upgrade().is_some());
         let mut rows: Vec<(Gc<CodeBlock>, String, u64)> = reg
-            .iter()
+            .values()
             .filter_map(|w| w.upgrade())
             .map(|cb| {
                 let name = cb.name().to_std_string_escaped();
