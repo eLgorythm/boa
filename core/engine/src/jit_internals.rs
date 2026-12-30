@@ -22,7 +22,8 @@ pub(crate) use hook::tier_up_hook;
 pub use roots::{
     current_root_map, decode_masked, helper_root, jit_alloc_empty_object,
     jit_alloc_empty_object_two, jit_force_gc, masked_kind, masked_nan, register_file_len,
-    set_current_root_map, RootMap, DEOPT_PC_OFFSET, MASKED_NAN_BASE,
+    set_current_root_map, RootMap, DEOPT_PC_OFFSET, MASKED_NAN_BASE, MASKED_PAYLOAD_LIMIT,
+    MASKED_PAYLOAD_MASK,
     VISIBLE_REGISTER_FILE_EXTRA,
 };
 pub(crate) use roots::{clear_helper_roots, set_entry_roots, set_helper_template};

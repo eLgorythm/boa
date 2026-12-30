@@ -63,6 +63,9 @@ pub fn jit_alloc_empty_object_two(_dst: usize, _dst2: Option<usize>) -> usize {
         let v: crate::JsValue = o.into();
         HELPER_ROOTS.with(|r| {
             let mut roots = r.borrow_mut();
+            // A4 overflow guard: never hand out an index that does
+            // not fit the 48-bit payload; MAX makes native deopt.
+            if roots.len() as u64 >= MASKED_PAYLOAD_LIMIT { return usize::MAX; }
             roots.push(Some(v));
             roots.len() - 1
         })
@@ -84,10 +87,14 @@ pub(crate) fn clear_helper_roots() {
 /// Copies (Move/Push/Pop/SetAccumulator) preserve the payload, so object
 /// identity survives Completed escape and deopt restore. Native code
 /// still never holds a GC pointer.
-pub const MASKED_NAN_BASE: u64 = 0x7ff8_0000_0000_0000;
+/// A4 payload-48 layout: sign 1 | exponent all-1 | quiet 1 |
+/// kind bits 50..48 | payload bits 47..0. Base 0xFFF8_....
+pub const MASKED_NAN_BASE: u64 = 0xFFF8_0000_0000_0000;
+pub const MASKED_PAYLOAD_MASK: u64 = (1 << 48) - 1;
+pub const MASKED_PAYLOAD_LIMIT: u64 = 1 << 48;
 #[must_use]
 pub fn masked_nan(kind: u64, index: usize) -> f64 {
-    f64::from_bits(MASKED_NAN_BASE | (kind << 20) | (index as u64 & 0xF_FFFF))
+    f64::from_bits(MASKED_NAN_BASE | (kind << 48) | (index as u64 & MASKED_PAYLOAD_MASK))
 }
 thread_local! {
     static ENTRY_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
@@ -100,15 +107,15 @@ pub(crate) fn set_entry_roots(roots: Vec<Option<crate::JsValue>>) {
 #[must_use]
 pub fn masked_kind(v: f64) -> Option<u64> {
     let bits = v.to_bits();
-    if bits & 0xFFFF_FFF0_0000_0000 != MASKED_NAN_BASE { return None; }
-    match (bits >> 20) & 0xF { k @ 1..=4 => Some(k), _ => None }
+    if bits & MASKED_NAN_BASE != MASKED_NAN_BASE { return None; }
+    match (bits >> 48) & 0x7 { k @ 1..=4 => Some(k), _ => None }
 }
 /// Decode a masked-NaN slot back to its rooted JsValue, if it is one.
 #[must_use]
 pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
     let bits = v.to_bits();
     let kind = masked_kind(v)?;
-    let index = (bits & 0xF_FFFF) as usize;
+    let index = (bits & MASKED_PAYLOAD_MASK) as usize;
     match kind {
         1 => helper_root(index),
         2 => ENTRY_ROOTS.with(|r| r.borrow().get(index).cloned().flatten()),
