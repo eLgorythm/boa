@@ -9,7 +9,9 @@ use std::cell::Cell;
 /// stack pointer at rc+65, up to 32 arguments at rc+66.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TierUpOutcome { Completed(f64), Deopt(u32), Bail }
-pub type TierUpHook = fn(&CodeBlock, u32, &mut [f64]) -> TierUpOutcome;
+/// Budget: remaining IncrementLoopIteration executions the interpreter
+/// would still allow (max+1-count); u64::MAX = no loop limit.
+pub type TierUpHook = fn(&CodeBlock, u32, &mut [f64], u64) -> TierUpOutcome;
 thread_local! {
     static TIER_UP_HOOK: Cell<Option<TierUpHook>> = const { Cell::new(None) };
 }

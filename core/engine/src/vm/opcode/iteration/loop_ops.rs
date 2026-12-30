@@ -61,7 +61,22 @@ impl IncrementLoopIteration {
                         crate::jit_internals::set_entry_roots(entry_roots);
                         regs[rc + 65] = frame.argument_count as f64;
                         crate::jit_internals::set_helper_template(Some(context.intrinsics().templates().ordinary_object().clone()));
-                        match hook(&frame.code_block, frame.pc, &mut regs) {
+                        // A5: native budget = executions still allowed
+                        // (prev in count..=max), so native deopts exactly
+                        // where the interpreter would throw RuntimeLimit.
+                        let budget = if max == u64::MAX { u64::MAX }
+                            else { (max + 1).saturating_sub(frame.loop_iteration_count) };
+                        let outcome = hook(&frame.code_block, frame.pc, &mut regs, budget);
+                        if !matches!(outcome, crate::jit_internals::TierUpOutcome::Bail)
+                            && budget != u64::MAX {
+                            let remaining = regs[rc + 99];
+                            if remaining.is_finite() && remaining >= 0.0 {
+                                let consumed = budget.saturating_sub(remaining as u64);
+                                context.vm.frame_mut().loop_iteration_count =
+                                    frame.loop_iteration_count.saturating_add(consumed);
+                            }
+                        }
+                        match outcome {
                             crate::jit_internals::TierUpOutcome::Completed(acc) => {
                                 let ret_pc = crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
                                     .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::Return))
@@ -78,13 +93,12 @@ impl IncrementLoopIteration {
                                 // Restore register/stack/pc, resume interpreter
                                 // at the same pc.
                                 for i in 0..rc {
-                                    // NaN slot + non-numeric original = mask,
-                                    // keep original; NaN written by native
-                                    // over a numeric original is a real NaN.
+                                    // A6: masked payload decodes to its root;
+                                    // a plain NaN is a real NaN written by
+                                    // native, never resurrect the stale
+                                    // non-numeric original under it.
                                     let v = if let Some(d) = crate::jit_internals::decode_masked(regs[i]) { d }
-                                    else if regs[i].is_nan() && orig[i].as_ref().is_some_and(|o| o.as_number().is_none()) {
-                                        orig[i].clone().unwrap_or_else(crate::JsValue::undefined)
-                                    } else { regs[i].into() };
+                                    else { regs[i].into() };
                                     context.vm.stack.set_register(&frame, i, v);
                                 }
                                 // Restore accumulator + operand stack slots
@@ -93,7 +107,11 @@ impl IncrementLoopIteration {
                                     .unwrap_or_else(|| regs[rc].into());
                                 context.vm.set_return_value(acc_v);
                                 let sp = regs[rc + 65];
-                                if sp.is_finite() && sp > frame.argument_count as f64 {
+                                // A7: only an integer sp in range names
+                                // operand slots worth restoring.
+                                if sp.is_finite() && sp.fract() == 0.0
+                                    && sp > frame.argument_count as f64
+                                    && sp <= frame.argument_count as f64 + 64.0 {
                                     let depth = ((sp as usize) - frame.argument_count as usize).min(64);
                                     let base = frame.rp as usize + rc;
                                     context.vm.stack.stack.truncate(base);
