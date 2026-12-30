@@ -58,6 +58,8 @@ impl IncrementLoopIteration {
                         // Accumulator entry root (index 96) for deopt restore.
                         entry_roots[96] = Some(context.vm.get_return_value());
                         regs[rc] = crate::jit_internals::masked_nan(2, 96);
+                        // A9: save outer roots state before installing ours.
+                        let roots_snapshot = crate::jit_internals::take_roots_snapshot();
                         crate::jit_internals::set_entry_roots(entry_roots);
                         regs[rc + 65] = frame.argument_count as f64;
                         crate::jit_internals::set_helper_template(Some(context.intrinsics().templates().ordinary_object().clone()));
@@ -78,8 +80,14 @@ impl IncrementLoopIteration {
                         }
                         match outcome {
                             crate::jit_internals::TierUpOutcome::Completed(acc) => {
+                                // A10: resume at CheckReturn, not Return, so
+                                // constructor return semantics (primitive ->
+                                // this, derived -> TypeError) run in the
+                                // interpreter on the native accumulator.
                                 let ret_pc = crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
-                                    .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::Return))
+                                    .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::CheckReturn))
+                                    .or_else(|| crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
+                                        .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::Return)))
                                     .map(|(pc, _, _)| pc as u32);
                                 if let Some(ret_pc) = ret_pc {
                                     // Completed escape: decode masked acc root.
@@ -127,6 +135,7 @@ impl IncrementLoopIteration {
                             crate::jit_internals::TierUpOutcome::Bail => {}
                         }
                         crate::jit_internals::clear_helper_roots();
+                        crate::jit_internals::restore_roots_snapshot(roots_snapshot);
                     }
                 }
             }

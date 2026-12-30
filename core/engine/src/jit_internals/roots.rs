@@ -75,6 +75,25 @@ pub fn jit_alloc_empty_object_two(_dst: usize, _dst2: Option<usize>) -> usize {
 pub fn helper_root(dst: usize) -> Option<crate::JsValue> {
     HELPER_ROOTS.with(|r| r.borrow().get(dst).cloned().flatten())
 }
+/// A9 nested save/restore: helper/entry roots + template are
+/// thread-global; an inner tier-up must not clobber an outer run's.
+pub(crate) struct RootsSnapshot {
+    helper: Vec<Option<crate::JsValue>>,
+    template: Option<crate::object::shape::shared_shape::template::ObjectTemplate>,
+    entry: Vec<Option<crate::JsValue>>,
+}
+pub(crate) fn take_roots_snapshot() -> RootsSnapshot {
+    RootsSnapshot {
+        helper: HELPER_ROOTS.with(|r| std::mem::take(&mut *r.borrow_mut())),
+        template: HELPER_TEMPLATE.with(|c| c.borrow_mut().take()),
+        entry: ENTRY_ROOTS.with(|r| std::mem::take(&mut *r.borrow_mut())),
+    }
+}
+pub(crate) fn restore_roots_snapshot(snap: RootsSnapshot) {
+    HELPER_ROOTS.with(|r| *r.borrow_mut() = snap.helper);
+    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = snap.template);
+    ENTRY_ROOTS.with(|r| *r.borrow_mut() = snap.entry);
+}
 pub(crate) fn clear_helper_roots() {
     HELPER_ROOTS.with(|r| r.borrow_mut().clear());
     HELPER_TEMPLATE.with(|c| *c.borrow_mut() = None);
