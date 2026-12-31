@@ -52,8 +52,7 @@ impl IncrementLoopIteration {
                                 // A15: undefined encodes as kind-3 so
                                 // native StrictEq vs void 0 matches;
                                 // entry-root kind-2 never equals it.
-                                else if v.is_undefined() { regs[i] = crate::jit_internals::masked_nan(3, 0); }
-                                else { regs[i] = crate::jit_internals::masked_nan(2, i); entry_roots[i] = Some(v.clone()); }
+                                else { regs[i] = crate::jit_internals::masked_entry_value(&v, i); entry_roots[i] = Some(v.clone()); }
                             }
                         }
                         // Argument originals are GC roots for the native run.
@@ -62,18 +61,17 @@ impl IncrementLoopIteration {
                             let v = context.vm.stack.stack.get(idx).cloned();
                             if let Some(n) = v.as_ref().and_then(crate::JsValue::as_number) {
                                 regs[rc + 66 + j] = n;
-                            } else if v.as_ref().is_some_and(crate::JsValue::is_undefined) {
-                                regs[rc + 66 + j] = crate::jit_internals::masked_nan(3, 0);
-                            } else if v.is_some() {
-                                regs[rc + 66 + j] = crate::jit_internals::masked_nan(2, 64 + j);
+                            } else if let Some(av) = &v {
+                                regs[rc + 66 + j] = crate::jit_internals::masked_entry_value(av, 64 + j);
                                 entry_roots[64 + j] = v.clone();
                             }
                             orig_args.push(v);
                         }
                         let _roots = (&orig, &orig_args);
                         // Accumulator entry root (index 96) for deopt restore.
-                        entry_roots[96] = Some(context.vm.get_return_value());
-                        regs[rc] = crate::jit_internals::masked_nan(2, 96);
+                        let acc_entry = context.vm.get_return_value();
+                        regs[rc] = crate::jit_internals::masked_entry_value(&acc_entry, 96);
+                        entry_roots[96] = Some(acc_entry);
                         // A9: save outer roots state before installing ours.
                         let roots_snapshot = crate::jit_internals::take_roots_snapshot();
                         crate::jit_internals::set_entry_roots(entry_roots);

@@ -115,6 +115,28 @@ pub const MASKED_PAYLOAD_LIMIT: u64 = 1 << 48;
 pub fn masked_nan(kind: u64, index: usize) -> f64 {
     f64::from_bits(MASKED_NAN_BASE | (kind << 48) | (index as u64 & MASKED_PAYLOAD_MASK))
 }
+/// A16: kind-2 entry payload bit 47 = ToBoolean(original). Entry
+/// roots are any non-numeric value (null/false/""/0n are falsy,
+/// object/string/symbol truthy); native JumpIfTrue/False must not
+/// assume kind 2 = object = true. Index stays in bits 46..0
+/// (entry indices are < 97); decode strips the flag.
+pub const ENTRY_TRUTHY_BIT: u64 = 1 << 47;
+#[must_use]
+pub fn masked_entry_nan(index: usize, truthy: bool) -> f64 {
+    let flag = if truthy { ENTRY_TRUTHY_BIT } else { 0 };
+    f64::from_bits(MASKED_NAN_BASE | (2 << 48) | flag | (index as u64 & (ENTRY_TRUTHY_BIT - 1)))
+}
+/// A16 entry encoding: undefined kind3/0, null kind3/1, boolean
+/// kind4 payload (so native truthiness AND StrictEq vs StoreTrue/
+/// StoreFalse/void 0 are exact), everything else kind2 entry root
+/// with ENTRY_TRUTHY_BIT from ToBoolean.
+#[must_use]
+pub fn masked_entry_value(v: &crate::JsValue, index: usize) -> f64 {
+    if v.is_undefined() { masked_nan(3, 0) }
+    else if v.is_null() { masked_nan(3, 1) }
+    else if let Some(b) = v.as_boolean() { masked_nan(4, usize::from(b)) }
+    else { masked_entry_nan(index, v.to_boolean()) }
+}
 thread_local! {
     static ENTRY_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
 }
@@ -137,8 +159,8 @@ pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
     let index = (bits & MASKED_PAYLOAD_MASK) as usize;
     match kind {
         1 => helper_root(index),
-        2 => ENTRY_ROOTS.with(|r| r.borrow().get(index).cloned().flatten()),
-        3 => Some(crate::JsValue::undefined()),
+        2 => ENTRY_ROOTS.with(|r| r.borrow().get(index & ((ENTRY_TRUTHY_BIT - 1) as usize)).cloned().flatten()),
+        3 => Some(if index == 0 { crate::JsValue::undefined() } else { crate::JsValue::null() }),
         4 => Some(crate::JsValue::from(index != 0)),
         _ => None,
     }
