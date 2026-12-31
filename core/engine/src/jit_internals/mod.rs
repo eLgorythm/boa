@@ -9,6 +9,7 @@
 
 mod accessors;
 mod hook;
+mod property;
 mod roots;
 
 pub use accessors::{
@@ -18,6 +19,8 @@ pub use accessors::{
 };
 pub(crate) use accessors::register_code_block;
 pub use hook::{register_tier_up_hook, TierUpHook, TierUpOutcome};
+pub use property::jit_get_property_number;
+pub(crate) use property::set_current_ic;
 pub(crate) use hook::tier_up_hook;
 pub use roots::{
     current_root_map, decode_masked, helper_root, helper_roots_len, helper_roots_live,

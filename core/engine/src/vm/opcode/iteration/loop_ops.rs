@@ -81,6 +81,7 @@ impl IncrementLoopIteration {
                         // A9: save outer roots state before installing ours.
                         let roots_snapshot = crate::jit_internals::take_roots_snapshot();
                         crate::jit_internals::set_entry_roots(entry_roots);
+                        crate::jit_internals::set_current_ic(frame.code_block.ic.to_vec());
                         regs[rc + 65] = frame.argument_count as f64;
                         crate::jit_internals::set_helper_template(Some(context.intrinsics().templates().ordinary_object().clone()));
                         // A5: native budget = executions still allowed

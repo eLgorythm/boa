@@ -126,20 +126,24 @@ pub fn helper_roots_live() -> usize {
 pub(crate) struct RootsSnapshot {
     helper: HelperState,
     entry: Vec<Option<crate::JsValue>>,
+    ic: Vec<crate::vm::inline_cache::InlineCache>,
 }
 pub(crate) fn take_roots_snapshot() -> RootsSnapshot {
     RootsSnapshot {
         helper: HELPER_STATE.with(|r| std::mem::take(&mut *r.borrow_mut())),
         entry: ENTRY_ROOTS.with(|r| std::mem::take(&mut *r.borrow_mut())),
+        ic: super::property::take_current_ic(),
     }
 }
 pub(crate) fn restore_roots_snapshot(snap: RootsSnapshot) {
     HELPER_STATE.with(|r| *r.borrow_mut() = snap.helper);
     ENTRY_ROOTS.with(|r| *r.borrow_mut() = snap.entry);
+    super::property::restore_current_ic(snap.ic);
 }
 pub(crate) fn clear_helper_roots() {
     HELPER_STATE.with(|r| *r.borrow_mut() = HelperState::default());
     ENTRY_ROOTS.with(|r| r.borrow_mut().clear());
+    super::property::clear_current_ic();
 }
 
 /// Masked-NaN payload roots (Fase 3): native slots hold a quiet NaN whose
