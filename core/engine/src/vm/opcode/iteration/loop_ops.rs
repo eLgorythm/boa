@@ -23,15 +23,19 @@ impl IncrementLoopIteration {
         #[cfg(feature = "jit-internals")]
         {
             frame.code_block.bump_hot_count();
-            // A11 retry: a bail at hot==1000 (e.g. masked argument
-            // that later becomes numeric) must not blacklist the
-            // function forever; retry every 1000 hot until a tier
-            // actually runs (Completed/Deopt), then stop.
+            // JIT24 re-entry: explicit next_tier_at schedule
+            // instead of hot % interval (push_frame bumps could
+            // skip the modulo point). Completed re-enters on the
+            // next call (cache hit, no recompile); Deopt retries
+            // with backoff and blacklists only after K=3
+            // consecutive deopts; Bail keeps JIT22 backoff.
             let hot = frame.code_block.jit_hot_count();
-            let jit_done = frame.code_block.jit_done.get();
             let bails = frame.code_block.jit_bails.get();
-            let retry_interval = 1000u64 << bails.min(6);
-            if hot >= 1000 && hot % retry_interval == 0 && !jit_done {
+            if hot >= frame.code_block.jit_next_tier_at.get()
+                && !frame.code_block.jit_blacklisted.get() {
+                // Default reschedule; outcome handling below
+                // overwrites it when the hook actually runs.
+                frame.code_block.jit_next_tier_at.set(hot.saturating_add(1000));
                 if let Some(hook) = crate::jit_internals::tier_up_hook() {
                     let frame = context.vm.frame().clone();
                     let rc = frame.code_block.register_count as usize;
@@ -152,11 +156,30 @@ impl IncrementLoopIteration {
                             }
                             crate::jit_internals::TierUpOutcome::Bail => {}
                         }
-                        if !matches!(outcome, crate::jit_internals::TierUpOutcome::Bail) {
-                            frame.code_block.jit_done.set(true);
-                            frame.code_block.jit_bails.set(0);
-                        } else {
-                            frame.code_block.jit_bails.set(frame.code_block.jit_bails.get().saturating_add(1));
+                        match outcome {
+                            crate::jit_internals::TierUpOutcome::Completed(_) => {
+                                frame.code_block.jit_deopts.set(0);
+                                frame.code_block.jit_bails.set(0);
+                                // Next call tiers up at its first
+                                // back-edge (hot only grows).
+                                frame.code_block.jit_next_tier_at.set(hot);
+                            }
+                            crate::jit_internals::TierUpOutcome::Deopt(_) => {
+                                let deopts = frame.code_block.jit_deopts.get().saturating_add(1);
+                                frame.code_block.jit_deopts.set(deopts);
+                                frame.code_block.jit_bails.set(0);
+                                if deopts >= 3 {
+                                    frame.code_block.jit_blacklisted.set(true);
+                                } else {
+                                    frame.code_block.jit_next_tier_at
+                                        .set(hot.saturating_add(1000u64 << deopts.min(6)));
+                                }
+                            }
+                            crate::jit_internals::TierUpOutcome::Bail => {
+                                frame.code_block.jit_bails.set(bails.saturating_add(1));
+                                frame.code_block.jit_next_tier_at
+                                    .set(hot.saturating_add(1000u64 << bails.min(6)));
+                            }
                         }
                         crate::jit_internals::clear_helper_roots();
                         crate::jit_internals::restore_roots_snapshot(roots_snapshot);

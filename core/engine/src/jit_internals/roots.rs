@@ -46,9 +46,14 @@ struct HelperState {
     /// indices there can still be Some.
     watermark: usize,
     last_live: Vec<usize>,
+    /// JIT24 conditional force-GC: native allocs since the last
+    /// real force, and safepoints since it (backstop counter).
+    /// Part of HelperState, so the A9 snapshot carries both.
+    allocs_since_force: usize,
+    safepoints_since_force: usize,
 }
 thread_local! {
-    static HELPER_STATE: RefCell<HelperState> = const { RefCell::new(HelperState { roots: Vec::new(), template: None, watermark: 0, last_live: Vec::new() }) };
+    static HELPER_STATE: RefCell<HelperState> = const { RefCell::new(HelperState { roots: Vec::new(), template: None, watermark: 0, last_live: Vec::new(), allocs_since_force: 0, safepoints_since_force: 0 }) };
 }
 pub(crate) fn set_helper_template(t: Option<crate::object::shape::shared_shape::template::ObjectTemplate>) {
     HELPER_STATE.with(|c| {
@@ -57,9 +62,11 @@ pub(crate) fn set_helper_template(t: Option<crate::object::shape::shared_shape::
         st.roots.clear();
         st.watermark = 0;
         st.last_live.clear();
-        // Alloc loops append per iteration; avoid early realloc copies.
-        let cap = st.roots.capacity();
-        if cap < 8192 { st.roots.reserve(8192 - cap); }
+        st.allocs_since_force = 0;
+        st.safepoints_since_force = 0;
+        // JIT24 entry trim: the 8192 reserve moves to the first
+        // native alloc, so numeric/property runs do not pay it
+        // per tier-up (re-entry makes entry cost per-call).
     });
 }
 /// Allocate an empty ordinary object into helper root `dst`.
@@ -85,6 +92,11 @@ pub fn jit_alloc_empty_object_two(_dst: usize, _dst2: Option<usize>) -> usize {
             t.create(crate::builtins::OrdinaryObject, Vec::default()).into()
         };
         let mut st = c.borrow_mut();
+        // Alloc loops append per iteration; avoid early realloc
+        // copies, but only once an alloc shape actually runs.
+        let cap = st.roots.capacity();
+        if cap < 8192 { st.roots.reserve(8192 - cap); }
+        st.allocs_since_force = st.allocs_since_force.saturating_add(1);
         st.roots.push(Some(v));
         st.roots.len() - 1
     })
@@ -116,6 +128,30 @@ pub fn prune_helper_roots(live: &[usize]) {
         st.watermark = st.roots.len();
         st.last_live.extend_from_slice(live);
     });
+}
+/// JIT24 conditional force-GC decision, called after prune at
+/// every safepoint. Prune always (cheap); force only when there
+/// is something to free: native allocs since the last force, a
+/// large live root set, or the periodic backstop (every 100
+/// safepoints = 1M iterations, for interpreter garbage made
+/// before tier-up). A pure numeric loop therefore forces once
+/// per 1M iterations instead of every 10k. Returns true iff a
+/// real force_collect ran.
+pub fn jit_maybe_force_gc(live_roots: usize) -> bool {
+    let force = HELPER_STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        st.safepoints_since_force = st.safepoints_since_force.saturating_add(1);
+        let force = st.allocs_since_force > 0
+            || live_roots > 8192
+            || st.safepoints_since_force >= 100;
+        if force {
+            st.allocs_since_force = 0;
+            st.safepoints_since_force = 0;
+        }
+        force
+    });
+    if force { boa_gc::force_collect(); }
+    force
 }
 #[must_use]
 pub fn helper_roots_live() -> usize {

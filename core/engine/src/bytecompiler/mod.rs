@@ -2798,7 +2798,11 @@ impl<'ctx> ByteCompiler<'ctx> {
             #[cfg(feature = "jit-internals")]
             jit_bails: Cell::new(0),
             #[cfg(feature = "jit-internals")]
-            jit_done: Cell::new(false),
+            jit_deopts: Cell::new(0),
+            #[cfg(feature = "jit-internals")]
+            jit_next_tier_at: Cell::new(1000),
+            #[cfg(feature = "jit-internals")]
+            jit_blacklisted: Cell::new(false),
         }
     }
 

@@ -183,9 +183,20 @@ pub struct CodeBlock {
     #[cfg(feature = "jit-internals")]
     #[unsafe_ignore_trace]
     pub(crate) jit_bails: Cell<u32>,
+    /// veyra-boa JIT24: consecutive deopts since last Completed
+    /// (blacklist at K), explicit next tier-up hot_count (replaces
+    /// the modulo trigger, which push_frame bumps could skip),
+    /// and the permanent blacklist flag (K deopts only; Completed
+    /// is proof the tier works and re-enters on the next call).
     #[cfg(feature = "jit-internals")]
     #[unsafe_ignore_trace]
-    pub(crate) jit_done: Cell<bool>,
+    pub(crate) jit_deopts: Cell<u32>,
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) jit_next_tier_at: Cell<u64>,
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) jit_blacklisted: Cell<bool>,
 }
 
 /// ---- `CodeBlock` public API ----
@@ -223,7 +234,11 @@ impl CodeBlock {
             #[cfg(feature = "jit-internals")]
             jit_bails: Cell::new(0),
             #[cfg(feature = "jit-internals")]
-            jit_done: Cell::new(false),
+            jit_deopts: Cell::new(0),
+            #[cfg(feature = "jit-internals")]
+            jit_next_tier_at: Cell::new(1000),
+            #[cfg(feature = "jit-internals")]
+            jit_blacklisted: Cell::new(false),
         }
     }
 
