@@ -35,15 +35,32 @@ pub fn jit_force_gc() {
 }
 
 /// Runtime-helper roots: objects allocated by native helper calls live
-/// here (indexed by destination register) until deopt restore or the
-/// native run ends. Native code holds only the masked NaN slot.
+/// here (indexed by unique append index) until prune, deopt restore or
+/// the native run ends. Native code holds only the masked NaN slot.
+/// One thread-local state: alloc pays one TLS access + one borrow.
+#[derive(Default)]
+struct HelperState {
+    roots: Vec<Option<crate::JsValue>>,
+    template: Option<crate::object::shape::shared_shape::template::ObjectTemplate>,
+    /// Roots[..watermark] already pruned once; only `last_live`
+    /// indices there can still be Some.
+    watermark: usize,
+    last_live: Vec<usize>,
+}
 thread_local! {
-    static HELPER_ROOTS: RefCell<Vec<Option<crate::JsValue>>> = const { RefCell::new(Vec::new()) };
-    static HELPER_TEMPLATE: RefCell<Option<crate::object::shape::shared_shape::template::ObjectTemplate>> = const { RefCell::new(None) };
+    static HELPER_STATE: RefCell<HelperState> = const { RefCell::new(HelperState { roots: Vec::new(), template: None, watermark: 0, last_live: Vec::new() }) };
 }
 pub(crate) fn set_helper_template(t: Option<crate::object::shape::shared_shape::template::ObjectTemplate>) {
-    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = t);
-    HELPER_ROOTS.with(|r| r.borrow_mut().clear());
+    HELPER_STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        st.template = t;
+        st.roots.clear();
+        st.watermark = 0;
+        st.last_live.clear();
+        // Alloc loops append per iteration; avoid early realloc copies.
+        let cap = st.roots.capacity();
+        if cap < 8192 { st.roots.reserve(8192 - cap); }
+    });
 }
 /// Allocate an empty ordinary object into helper root `dst`.
 pub fn jit_alloc_empty_object(dst: usize) -> usize {
@@ -56,47 +73,72 @@ pub fn jit_alloc_empty_object_two(_dst: usize, _dst2: Option<usize>) -> usize {
     // A1: unique append index per allocation. Indexing by destination
     // register let a later alloc overwrite the root an earlier copy
     // still pointed at, collapsing distinct objects to one identity.
-    let obj = HELPER_TEMPLATE.with(|c| {
-        c.borrow().as_ref().map(|t| t.create(crate::builtins::OrdinaryObject, Vec::default()))
-    });
-    if let Some(o) = obj {
-        let v: crate::JsValue = o.into();
-        HELPER_ROOTS.with(|r| {
-            let mut roots = r.borrow_mut();
+    HELPER_STATE.with(|c| {
+        // Create under immutable borrow, then push under mutable:
+        // one TLS access, no template clone per alloc.
+        let v: crate::JsValue = {
+            let st = c.borrow();
+            let Some(t) = st.template.as_ref() else { return usize::MAX };
             // A4 overflow guard: never hand out an index that does
             // not fit the 48-bit payload; MAX makes native deopt.
-            if roots.len() as u64 >= MASKED_PAYLOAD_LIMIT { return usize::MAX; }
-            roots.push(Some(v));
-            roots.len() - 1
-        })
-    } else { usize::MAX }
+            if st.roots.len() as u64 >= MASKED_PAYLOAD_LIMIT { return usize::MAX; }
+            t.create(crate::builtins::OrdinaryObject, Vec::default()).into()
+        };
+        let mut st = c.borrow_mut();
+        st.roots.push(Some(v));
+        st.roots.len() - 1
+    })
 }
 #[must_use]
 pub fn helper_root(dst: usize) -> Option<crate::JsValue> {
-    HELPER_ROOTS.with(|r| r.borrow().get(dst).cloned().flatten())
+    HELPER_STATE.with(|r| r.borrow().roots.get(dst).cloned().flatten())
+}
+/// JIT-21 safepoint prune: drop helper roots whose payload is no
+/// longer in any native slot (`live` sorted+deduped by caller).
+/// Incremental: only previously-live indices plus appends since the
+/// last prune are examined, O(interval + live) instead of O(total)
+/// per safepoint. Indices stay stable (dead slots become None), so
+/// payloads still in slots keep naming the same root. Without this,
+/// every force_collect at a safepoint marks all objects allocated
+/// so far in the run: O(n^2 / interval) for an alloc loop.
+pub fn prune_helper_roots(live: &[usize]) {
+    HELPER_STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        let last_live = std::mem::take(&mut st.last_live);
+        for &idx in &last_live {
+            if live.binary_search(&idx).is_err() {
+                if let Some(slot) = st.roots.get_mut(idx) { *slot = None; }
+            }
+        }
+        for idx in st.watermark..st.roots.len() {
+            if live.binary_search(&idx).is_err() { st.roots[idx] = None; }
+        }
+        st.watermark = st.roots.len();
+        st.last_live.extend_from_slice(live);
+    });
+}
+#[must_use]
+pub fn helper_roots_live() -> usize {
+    HELPER_STATE.with(|r| r.borrow().roots.iter().filter(|v| v.is_some()).count())
 }
 /// A9 nested save/restore: helper/entry roots + template are
 /// thread-global; an inner tier-up must not clobber an outer run's.
 pub(crate) struct RootsSnapshot {
-    helper: Vec<Option<crate::JsValue>>,
-    template: Option<crate::object::shape::shared_shape::template::ObjectTemplate>,
+    helper: HelperState,
     entry: Vec<Option<crate::JsValue>>,
 }
 pub(crate) fn take_roots_snapshot() -> RootsSnapshot {
     RootsSnapshot {
-        helper: HELPER_ROOTS.with(|r| std::mem::take(&mut *r.borrow_mut())),
-        template: HELPER_TEMPLATE.with(|c| c.borrow_mut().take()),
+        helper: HELPER_STATE.with(|r| std::mem::take(&mut *r.borrow_mut())),
         entry: ENTRY_ROOTS.with(|r| std::mem::take(&mut *r.borrow_mut())),
     }
 }
 pub(crate) fn restore_roots_snapshot(snap: RootsSnapshot) {
-    HELPER_ROOTS.with(|r| *r.borrow_mut() = snap.helper);
-    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = snap.template);
+    HELPER_STATE.with(|r| *r.borrow_mut() = snap.helper);
     ENTRY_ROOTS.with(|r| *r.borrow_mut() = snap.entry);
 }
 pub(crate) fn clear_helper_roots() {
-    HELPER_ROOTS.with(|r| r.borrow_mut().clear());
-    HELPER_TEMPLATE.with(|c| *c.borrow_mut() = None);
+    HELPER_STATE.with(|r| *r.borrow_mut() = HelperState::default());
     ENTRY_ROOTS.with(|r| r.borrow_mut().clear());
 }
 
@@ -166,4 +208,4 @@ pub fn decode_masked(v: f64) -> Option<crate::JsValue> {
     }
 }
 #[must_use]
-pub fn helper_roots_len() -> usize { HELPER_ROOTS.with(|r| r.borrow().len()) }
+pub fn helper_roots_len() -> usize { HELPER_STATE.with(|r| r.borrow().roots.len()) }

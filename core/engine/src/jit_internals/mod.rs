@@ -20,7 +20,8 @@ pub(crate) use accessors::register_code_block;
 pub use hook::{register_tier_up_hook, TierUpHook, TierUpOutcome};
 pub(crate) use hook::tier_up_hook;
 pub use roots::{
-    current_root_map, decode_masked, helper_root, helper_roots_len, jit_alloc_empty_object,
+    current_root_map, decode_masked, helper_root, helper_roots_len, helper_roots_live,
+    prune_helper_roots, jit_alloc_empty_object,
     jit_alloc_empty_object_two, jit_force_gc, masked_entry_nan, masked_entry_value, masked_kind, masked_nan,
     register_file_len, ENTRY_TRUTHY_BIT,
     set_current_root_map, RootMap, DEOPT_PC_OFFSET, MASKED_NAN_BASE, MASKED_PAYLOAD_LIMIT,
