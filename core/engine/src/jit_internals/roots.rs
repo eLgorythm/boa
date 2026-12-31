@@ -126,24 +126,20 @@ pub fn helper_roots_live() -> usize {
 pub(crate) struct RootsSnapshot {
     helper: HelperState,
     entry: Vec<Option<crate::JsValue>>,
-    ic: Vec<crate::vm::inline_cache::InlineCache>,
 }
 pub(crate) fn take_roots_snapshot() -> RootsSnapshot {
     RootsSnapshot {
         helper: HELPER_STATE.with(|r| std::mem::take(&mut *r.borrow_mut())),
         entry: ENTRY_ROOTS.with(|r| std::mem::take(&mut *r.borrow_mut())),
-        ic: super::property::take_current_ic(),
     }
 }
 pub(crate) fn restore_roots_snapshot(snap: RootsSnapshot) {
     HELPER_STATE.with(|r| *r.borrow_mut() = snap.helper);
     ENTRY_ROOTS.with(|r| *r.borrow_mut() = snap.entry);
-    super::property::restore_current_ic(snap.ic);
 }
 pub(crate) fn clear_helper_roots() {
     HELPER_STATE.with(|r| *r.borrow_mut() = HelperState::default());
     ENTRY_ROOTS.with(|r| r.borrow_mut().clear());
-    super::property::clear_current_ic();
 }
 
 /// Masked-NaN payload roots (Fase 3): native slots hold a quiet NaN whose
@@ -193,9 +189,9 @@ pub(crate) fn set_entry_roots(roots: Vec<Option<crate::JsValue>>) {
 /// 3 undefined, 4 boolean (payload 0/1). A plain numeric NaN returns None.
 #[must_use]
 pub fn masked_kind(v: f64) -> Option<u64> {
-    let bits = v.to_bits();
-    if bits & MASKED_NAN_BASE != MASKED_NAN_BASE { return None; }
-    match (bits >> 48) & 0x7 { k @ 1..=4 => Some(k), _ => None }
+    // JIT22: kinds 1..=4 are exactly top-16 0xFFF9..=0xFFFC.
+    let top = v.to_bits() >> 48;
+    if (0xFFF9..=0xFFFC).contains(&top) { Some(top & 0x7) } else { None }
 }
 /// Decode a masked-NaN slot back to its rooted JsValue, if it is one.
 #[must_use]

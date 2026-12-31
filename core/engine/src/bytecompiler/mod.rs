@@ -2795,6 +2795,10 @@ impl<'ctx> ByteCompiler<'ctx> {
             traced: Cell::new(false),
             #[cfg(feature = "jit-internals")]
             hot_count: Cell::new(0),
+            #[cfg(feature = "jit-internals")]
+            jit_bails: Cell::new(0),
+            #[cfg(feature = "jit-internals")]
+            jit_done: Cell::new(false),
         }
     }
 

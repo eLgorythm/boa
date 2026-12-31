@@ -177,6 +177,15 @@ pub struct CodeBlock {
     #[cfg(feature = "jit-internals")]
     #[unsafe_ignore_trace]
     pub(crate) hot_count: Cell<u64>,
+    /// veyra-boa JIT22: consecutive tier-up bails (retry backoff)
+    /// and tier-ran flag, in the code block instead of thread-local
+    /// hash maps consulted on every loop iteration.
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) jit_bails: Cell<u32>,
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) jit_done: Cell<bool>,
 }
 
 /// ---- `CodeBlock` public API ----
@@ -211,6 +220,10 @@ impl CodeBlock {
             traced: Cell::new(false),
             #[cfg(feature = "jit-internals")]
             hot_count: Cell::new(0),
+            #[cfg(feature = "jit-internals")]
+            jit_bails: Cell::new(0),
+            #[cfg(feature = "jit-internals")]
+            jit_done: Cell::new(false),
         }
     }
 

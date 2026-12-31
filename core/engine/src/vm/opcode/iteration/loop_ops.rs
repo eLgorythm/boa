@@ -27,13 +27,11 @@ impl IncrementLoopIteration {
             // that later becomes numeric) must not blacklist the
             // function forever; retry every 1000 hot until a tier
             // actually runs (Completed/Deopt), then stop.
-            thread_local! {
-                static JIT_DONE: std::cell::RefCell<std::collections::HashSet<u64>> =
-                    std::cell::RefCell::new(std::collections::HashSet::new());
-            }
             let hot = frame.code_block.jit_hot_count();
-            let jit_done = JIT_DONE.with(|d| d.borrow().contains(&frame.code_block.debug_id));
-            if hot >= 1000 && hot % 1000 == 0 && !jit_done {
+            let jit_done = frame.code_block.jit_done.get();
+            let bails = frame.code_block.jit_bails.get();
+            let retry_interval = 1000u64 << bails.min(6);
+            if hot >= 1000 && hot % retry_interval == 0 && !jit_done {
                 if let Some(hook) = crate::jit_internals::tier_up_hook() {
                     let frame = context.vm.frame().clone();
                     let rc = frame.code_block.register_count as usize;
@@ -81,7 +79,6 @@ impl IncrementLoopIteration {
                         // A9: save outer roots state before installing ours.
                         let roots_snapshot = crate::jit_internals::take_roots_snapshot();
                         crate::jit_internals::set_entry_roots(entry_roots);
-                        crate::jit_internals::set_current_ic(frame.code_block.ic.to_vec());
                         regs[rc + 65] = frame.argument_count as f64;
                         crate::jit_internals::set_helper_template(Some(context.intrinsics().templates().ordinary_object().clone()));
                         // A5: native budget = executions still allowed
@@ -156,7 +153,10 @@ impl IncrementLoopIteration {
                             crate::jit_internals::TierUpOutcome::Bail => {}
                         }
                         if !matches!(outcome, crate::jit_internals::TierUpOutcome::Bail) {
-                            JIT_DONE.with(|d| { d.borrow_mut().insert(frame.code_block.debug_id); });
+                            frame.code_block.jit_done.set(true);
+                            frame.code_block.jit_bails.set(0);
+                        } else {
+                            frame.code_block.jit_bails.set(frame.code_block.jit_bails.get().saturating_add(1));
                         }
                         crate::jit_internals::clear_helper_roots();
                         crate::jit_internals::restore_roots_snapshot(roots_snapshot);
