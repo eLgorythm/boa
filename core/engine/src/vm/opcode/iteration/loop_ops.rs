@@ -45,6 +45,12 @@ impl IncrementLoopIteration {
                         for r in regs.iter_mut().skip(rc + 66) { *r = f64::NAN; }
                         let mut orig: Vec<Option<crate::JsValue>> = vec![None; rc];
                         let mut entry_roots: Vec<Option<crate::JsValue>> = vec![None; 97];
+                        // JIT19: same value in two entry slots must share
+                        // one root index, else masked bits differ and
+                        // native StrictEq says false (999 vs 20000).
+                        fn canon(roots: &[Option<crate::JsValue>], v: &crate::JsValue, own: usize) -> usize {
+                            roots.iter().position(|r| r.as_ref().is_some_and(|r| r.strict_equals(v))).unwrap_or(own)
+                        }
                         for i in 0..rc {
                             if let Some(v) = context.vm.stack.get_register(&frame, i) {
                                 orig[i] = Some(v.clone());
@@ -52,7 +58,7 @@ impl IncrementLoopIteration {
                                 // A15: undefined encodes as kind-3 so
                                 // native StrictEq vs void 0 matches;
                                 // entry-root kind-2 never equals it.
-                                else { regs[i] = crate::jit_internals::masked_entry_value(&v, i); entry_roots[i] = Some(v.clone()); }
+                                else { regs[i] = crate::jit_internals::masked_entry_value(&v, canon(&entry_roots, &v, i)); entry_roots[i] = Some(v.clone()); }
                             }
                         }
                         // Argument originals are GC roots for the native run.
@@ -62,7 +68,7 @@ impl IncrementLoopIteration {
                             if let Some(n) = v.as_ref().and_then(crate::JsValue::as_number) {
                                 regs[rc + 66 + j] = n;
                             } else if let Some(av) = &v {
-                                regs[rc + 66 + j] = crate::jit_internals::masked_entry_value(av, 64 + j);
+                                regs[rc + 66 + j] = crate::jit_internals::masked_entry_value(av, canon(&entry_roots, av, 64 + j));
                                 entry_roots[64 + j] = v.clone();
                             }
                             orig_args.push(v);
@@ -70,7 +76,7 @@ impl IncrementLoopIteration {
                         let _roots = (&orig, &orig_args);
                         // Accumulator entry root (index 96) for deopt restore.
                         let acc_entry = context.vm.get_return_value();
-                        regs[rc] = crate::jit_internals::masked_entry_value(&acc_entry, 96);
+                        regs[rc] = match acc_entry.as_number() { Some(n) => n, None => crate::jit_internals::masked_entry_value(&acc_entry, canon(&entry_roots, &acc_entry, 96)) };
                         entry_roots[96] = Some(acc_entry);
                         // A9: save outer roots state before installing ours.
                         let roots_snapshot = crate::jit_internals::take_roots_snapshot();
