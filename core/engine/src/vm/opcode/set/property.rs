@@ -70,9 +70,13 @@ fn set_by_name(
             .into());
     }
 
-    // Cache the property.
+    // Cache the property. JIT-25: never cache a PROTOTYPE slot here:
+    // the slot index belongs to the holder prototype, but the IC hit
+    // path reads/writes the direct prototype's storage, which panics
+    // (index OOB) or corrupts when holder != direct prototype, e.g.
+    // repeated proto assignment (accessor on Object.prototype).
     let slot = *context.slot();
-    if succeeded && slot.is_cacheable() {
+    if succeeded && slot.is_cacheable() && !slot.attributes.contains(SlotAttributes::PROTOTYPE) {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();

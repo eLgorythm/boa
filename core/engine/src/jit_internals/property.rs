@@ -79,3 +79,41 @@ pub fn jit_get_property_by_name(receiver_slot: f64, ic_index: usize) -> f64 {
         }
     }
 }
+
+/// JIT-25 set helper tier-1: own data writable property write by IC
+/// name, without a Context. Returns 0 = stored, 1 = deopt (nothing
+/// written, no user code ran; interpreter re-executes `[[Set]]` with
+/// full semantics and decides create/setter/throw/no-op itself).
+/// Only the one safe branch is taken natively: receiver ordinary
+/// object, own slot exists, data descriptor, writable. Missing slot
+/// (proto data/setter, create, `__proto__`), accessor, non-writable
+/// (frozen), primitive/array/function/proxy/exotic receiver all
+/// deopt before any write, so strict/sloppy need no flag here: the
+/// success path is identical in both modes. Shape does not change,
+/// so interpreter ICs stay valid.
+#[must_use]
+pub fn jit_set_property_by_name(receiver_slot: f64, value_slot: f64, ic_index: usize) -> i64 {
+    let Some(name) = PROPERTY_NAMES.with(|n| n.borrow().get(ic_index).cloned()) else {
+        return 1;
+    };
+    let Some(receiver) = decode_masked(receiver_slot) else { return 1 };
+    let Some(object) = receiver.as_object() else { return 1 };
+    if !object.is_ordinary() { return 1; }
+    // Value: masked decodes to the rooted JsValue (identity exact);
+    // plain numeric stores as-is, NaN canonicalized so it can never
+    // alias a masked payload when read back.
+    let value = match decode_masked(value_slot) {
+        Some(v) => v,
+        None => crate::JsValue::from(if value_slot.is_nan() { f64::NAN } else { value_slot }),
+    };
+    let key: crate::property::PropertyKey = name.into();
+    let mut borrowed = object.borrow_mut();
+    let Some(slot) = borrowed.shape().lookup(&key) else { return 1 };
+    if slot.attributes.is_accessor_descriptor()
+        || !slot.attributes.contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
+    {
+        return 1;
+    }
+    borrowed.properties_mut().storage[slot.index as usize] = value;
+    0
+}

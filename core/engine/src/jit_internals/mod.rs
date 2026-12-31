@@ -19,7 +19,7 @@ pub use accessors::{
 };
 pub(crate) use accessors::register_code_block;
 pub use hook::{register_tier_up_hook, TierUpHook, TierUpOutcome};
-pub use property::{jit_get_property_by_name, set_property_names, PROPERTY_DEOPT};
+pub use property::{jit_get_property_by_name, jit_set_property_by_name, set_property_names, PROPERTY_DEOPT};
 pub(crate) use hook::tier_up_hook;
 pub use roots::{
     current_root_map, decode_masked, helper_root, helper_roots_len, helper_roots_live,
