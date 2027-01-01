@@ -197,6 +197,23 @@ pub struct CodeBlock {
     #[cfg(feature = "jit-internals")]
     #[unsafe_ignore_trace]
     pub(crate) jit_blacklisted: Cell<bool>,
+    /// veyra-boa JIT27a: cached property-instruction scan flags
+    /// (bit0 = Get/SetPropertyByName present, bit1 =
+    /// DefineOwnPropertyByName present). `None` until the first
+    /// tier-up run computes it; bytecode is immutable by then, so
+    /// the flags are deterministic for the life of the block and
+    /// re-entry never rescans O(bytecode) per run.
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) jit_property_scan: Cell<Option<u8>>,
+    /// veyra-boa JIT27b: cached Completed resume pc (first
+    /// CheckReturn, else first Return; outer `None` = not scanned
+    /// yet, inner `None` = neither present). Bytecode immutable
+    /// at tier-up, so re-entry Completed never rescans
+    /// O(bytecode) to find where the interpreter resumes (A10).
+    #[cfg(feature = "jit-internals")]
+    #[unsafe_ignore_trace]
+    pub(crate) jit_ret_pc: Cell<Option<Option<u32>>>,
 }
 
 /// ---- `CodeBlock` public API ----
@@ -239,6 +256,10 @@ impl CodeBlock {
             jit_next_tier_at: Cell::new(1000),
             #[cfg(feature = "jit-internals")]
             jit_blacklisted: Cell::new(false),
+            #[cfg(feature = "jit-internals")]
+            jit_property_scan: Cell::new(None),
+            #[cfg(feature = "jit-internals")]
+            jit_ret_pc: Cell::new(None),
         }
     }
 

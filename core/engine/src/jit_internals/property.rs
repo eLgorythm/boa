@@ -9,6 +9,7 @@
 #![allow(missing_docs)]
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::roots::{decode_masked, masked_nan};
 
@@ -20,23 +21,30 @@ thread_local! {
     /// IC names of the code block currently running natively, set by
     /// the tier-up door before the run and restored after (nested
     /// runs swap their own table in/out).
-    static PROPERTY_NAMES: RefCell<Vec<crate::JsString>> = const { RefCell::new(Vec::new()) };
+    /// JIT27b: `Rc` table built once per compiled tier; the
+    /// tier-up door swaps the `Rc` (O(1)) instead of cloning a
+    /// `Vec<JsString>` on every native re-entry.
+    static PROPERTY_NAMES: RefCell<Rc<Vec<crate::JsString>>> =
+        RefCell::new(Rc::new(Vec::new()));
     /// JIT-26: constant-string names for DefineOwnPropertyByName,
     /// whose `name_index` addresses the constants table, not the IC
     /// table. Separate table: the index spaces differ. `None` =
     /// non-string constant, helper deopts.
-    static CONSTANT_NAMES: RefCell<Vec<Option<crate::JsString>>> = const { RefCell::new(Vec::new()) };
+    static CONSTANT_NAMES: RefCell<Rc<Vec<Option<crate::JsString>>>> =
+        RefCell::new(Rc::new(Vec::new()));
 }
 
 /// Install `names` as the active IC name table; returns the previous
 /// table so the caller can restore it after the native run.
-pub fn set_property_names(names: Vec<crate::JsString>) -> Vec<crate::JsString> {
+pub fn set_property_names(names: Rc<Vec<crate::JsString>>) -> Rc<Vec<crate::JsString>> {
     PROPERTY_NAMES.with(|n| std::mem::replace(&mut *n.borrow_mut(), names))
 }
 
 /// Install `names` as the active constant-name table; returns the
 /// previous table so the caller can restore it after the native run.
-pub fn set_constant_names(names: Vec<Option<crate::JsString>>) -> Vec<Option<crate::JsString>> {
+pub fn set_constant_names(
+    names: Rc<Vec<Option<crate::JsString>>>,
+) -> Rc<Vec<Option<crate::JsString>>> {
     CONSTANT_NAMES.with(|n| std::mem::replace(&mut *n.borrow_mut(), names))
 }
 

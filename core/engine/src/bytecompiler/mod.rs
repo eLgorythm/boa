@@ -2803,6 +2803,10 @@ impl<'ctx> ByteCompiler<'ctx> {
             jit_next_tier_at: Cell::new(1000),
             #[cfg(feature = "jit-internals")]
             jit_blacklisted: Cell::new(false),
+            #[cfg(feature = "jit-internals")]
+            jit_property_scan: Cell::new(None),
+            #[cfg(feature = "jit-internals")]
+            jit_ret_pc: Cell::new(None),
         }
     }
 

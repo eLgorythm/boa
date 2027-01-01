@@ -106,11 +106,9 @@ impl IncrementLoopIteration {
                                 // constructor return semantics (primitive ->
                                 // this, derived -> TypeError) run in the
                                 // interpreter on the native accumulator.
-                                let ret_pc = crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
-                                    .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::CheckReturn))
-                                    .or_else(|| crate::jit_internals::InstructionIterator::new(&frame.code_block.bytecode)
-                                        .find(|(_, _, ins)| matches!(ins, crate::jit_internals::Instruction::Return)))
-                                    .map(|(pc, _, _)| pc as u32);
+                                // JIT27b: cached in the code block;
+                                // Completed re-entry does not rescan.
+                                let ret_pc = frame.code_block.jit_ret_pc();
                                 if let Some(ret_pc) = ret_pc {
                                     // Completed escape: decode masked acc root.
                                     let v = crate::jit_internals::decode_masked(acc)

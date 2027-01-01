@@ -15,7 +15,7 @@ mod roots;
 pub use accessors::{
     hot_code_block_handles, hot_code_blocks, nan_box_tags, Address, Bytecode, CacheEntry,
     CodeBlock, IndexOperand, InlineCache, Instruction, InstructionIterator, Opcode,
-    RegisterOperand,
+    RegisterOperand, PROPERTY_SCANS, RET_PC_SCANS,
 };
 pub(crate) use accessors::register_code_block;
 pub use hook::{register_tier_up_hook, TierUpHook, TierUpOutcome};

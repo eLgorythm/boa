@@ -29,6 +29,16 @@ pub mod nan_box_tags {
     pub const MASK_POINTER_VALUE: u64 = 0x0000_FFFF_FFFF_FFFF;
 }
 
+/// JIT27a: real property-instruction scans performed (cache
+/// misses only); proof surface for tests, never reset by the fork.
+pub static PROPERTY_SCANS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// JIT27b: real Completed resume-pc scans performed (cache
+/// misses only); proof surface for tests, never reset by the fork.
+pub static RET_PC_SCANS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 impl CodeBlock {
     /// Entry + loop back-edge executions recorded for tier-up.
     #[must_use]
@@ -66,6 +76,62 @@ impl CodeBlock {
     #[must_use]
     pub fn jit_constant_count(&self) -> usize {
         self.constants.len()
+    }
+    /// JIT27a: `(has_ic, has_define)` property-instruction flags,
+    /// scanned once per code block and cached in the block (see
+    /// `jit_property_scan`); re-entry runs pay one `Cell` read
+    /// instead of an O(bytecode) `InstructionIterator` walk.
+    /// Early exit once both flags are known. The scan counter
+    /// makes "scanned once" provable from tests.
+    #[must_use]
+    pub fn jit_property_scan_flags(&self) -> (bool, bool) {
+        if let Some(flags) = self.jit_property_scan.get() {
+            return (flags & 1 != 0, flags & 2 != 0);
+        }
+        PROPERTY_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut flags = 0u8;
+        for (_, _, ins) in InstructionIterator::new(&self.bytecode) {
+            match ins {
+                Instruction::GetPropertyByName { .. }
+                | Instruction::SetPropertyByName { .. } => flags |= 1,
+                Instruction::DefineOwnPropertyByName { .. } => flags |= 2,
+                _ => {}
+            }
+            if flags == 3 {
+                break;
+            }
+        }
+        self.jit_property_scan.set(Some(flags));
+        (flags & 1 != 0, flags & 2 != 0)
+    }
+    /// JIT27b: Completed resume pc (first CheckReturn for A10
+    /// constructor semantics, else first Return), scanned once
+    /// per code block and cached in the block (see `jit_ret_pc`);
+    /// re-entry Completed pays one `Cell` read instead of up to
+    /// two O(bytecode) `InstructionIterator` walks.
+    #[must_use]
+    pub fn jit_ret_pc(&self) -> Option<u32> {
+        if let Some(ret_pc) = self.jit_ret_pc.get() {
+            return ret_pc;
+        }
+        RET_PC_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut first_return = None;
+        let mut ret_pc = None;
+        for (pc, _, ins) in InstructionIterator::new(&self.bytecode) {
+            match ins {
+                Instruction::CheckReturn => {
+                    ret_pc = Some(pc as u32);
+                    break;
+                }
+                Instruction::Return if first_return.is_none() => {
+                    first_return = Some(pc as u32);
+                }
+                _ => {}
+            }
+        }
+        let ret_pc = ret_pc.or(first_return);
+        self.jit_ret_pc.set(Some(ret_pc));
+        ret_pc
     }
     /// JIT-26: string constant by index, `None` when out of range or
     /// the constant is not a string (unlike the interpreter's
