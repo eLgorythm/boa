@@ -67,6 +67,16 @@ impl CodeBlock {
     pub fn jit_constant_count(&self) -> usize {
         self.constants.len()
     }
+    /// JIT-26: string constant by index, `None` when out of range or
+    /// the constant is not a string (unlike the interpreter's
+    /// `constant_string`, this never panics on crafted indices).
+    #[must_use]
+    pub fn jit_constant_string(&self, index: usize) -> Option<crate::JsString> {
+        match self.constants.get(index) {
+            Some(crate::vm::Constant::String(value)) => Some(value.clone()),
+            _ => None,
+        }
+    }
 }
 
 impl CallFrame {
