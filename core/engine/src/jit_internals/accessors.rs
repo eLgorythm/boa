@@ -93,7 +93,13 @@ impl CodeBlock {
         for (_, _, ins) in InstructionIterator::new(&self.bytecode) {
             match ins {
                 Instruction::GetPropertyByName { .. }
-                | Instruction::SetPropertyByName { .. } => flags |= 1,
+                | Instruction::SetPropertyByName { .. }
+                // JIT-27b length/index: GetLengthProperty reads the
+                // IC name table ("length"); without this arm a
+                // length-only function reported has_ic=false, no
+                // name table was built, and the length helper would
+                // deopt forever into the K=3 blacklist.
+                | Instruction::GetLengthProperty { .. } => flags |= 1,
                 Instruction::DefineOwnPropertyByName { .. } => flags |= 2,
                 _ => {}
             }

@@ -87,24 +87,22 @@ fn jit_create_data_property(
     0
 }
 
-/// Read `receiver.<ic name>` where `receiver_slot` is a masked-NaN
-/// native slot. Returns the numeric result as a plain f64 slot, or
-/// PROPERTY_DEOPT for anything outside the sound subset above.
-#[must_use]
-pub fn jit_get_property_by_name(receiver_slot: f64, ic_index: usize) -> f64 {
-    let Some(name) = PROPERTY_NAMES.with(|n| n.borrow().get(ic_index).cloned()) else {
-        return PROPERTY_DEOPT;
-    };
-    let Some(receiver) = decode_masked(receiver_slot) else { return PROPERTY_DEOPT };
-    let Some(mut object) = receiver.as_object() else { return PROPERTY_DEOPT };
-    let key: crate::property::PropertyKey = name.into();
+/// Ordinary-chain numeric data-property walk shared by the
+/// by-name read (JIT-23) and the length read (JIT-27b): every
+/// level ordinary, data slot own/inherited, accessor/non-numeric/
+/// non-ordinary level deopts, chain exhausted returns masked
+/// undefined (native deopts on it too, interpreter materializes).
+fn walk_numeric_data(
+    mut object: crate::object::JsObject,
+    key: &crate::property::PropertyKey,
+) -> f64 {
     loop {
         // Proxy/exotic/array/function receivers: full [[Get]] may
         // trap, synthesize, or consult dense elements. Deopt.
         if !object.is_ordinary() { return PROPERTY_DEOPT; }
         let (found, prototype) = {
             let borrowed = object.borrow();
-            let slot = borrowed.shape().lookup(&key);
+            let slot = borrowed.shape().lookup(key);
             let found = slot.map(|slot| {
                 if slot.attributes.is_accessor_descriptor() {
                     None
@@ -135,6 +133,90 @@ pub fn jit_get_property_by_name(receiver_slot: f64, ic_index: usize) -> f64 {
                 None => return masked_nan(3, 0),
             },
         }
+    }
+}
+
+/// Read `receiver.<ic name>` where `receiver_slot` is a masked-NaN
+/// native slot. Returns the numeric result as a plain f64 slot, or
+/// PROPERTY_DEOPT for anything outside the sound subset above.
+#[must_use]
+pub fn jit_get_property_by_name(receiver_slot: f64, ic_index: usize) -> f64 {
+    let Some(name) = PROPERTY_NAMES.with(|n| n.borrow().get(ic_index).cloned()) else {
+        return PROPERTY_DEOPT;
+    };
+    let Some(receiver) = decode_masked(receiver_slot) else { return PROPERTY_DEOPT };
+    let Some(object) = receiver.as_object() else { return PROPERTY_DEOPT };
+    let key: crate::property::PropertyKey = name.into();
+    walk_numeric_data(object, &key)
+}
+
+/// JIT-27b length tier-1: `receiver.length` without a Context,
+/// mirroring `get_by_name::<true>` branch order. Native branches:
+/// string primitive (code-unit length), array exotic (storage
+/// slot 0, read with `get` so a crafted empty storage deopts
+/// instead of panicking like the interpreter's direct index), and
+/// ordinary object numeric data `length` own/inherited via the
+/// JIT-23 walk. The IC name must be exactly "length" so a crafted
+/// ic_index cannot turn the opcode into another get. Accessor,
+/// proxy, typed array, function arity, arguments, non-numeric,
+/// missing, and null/undefined receivers all deopt before any
+/// write; no user code runs here.
+#[must_use]
+pub fn jit_get_length_property(receiver_slot: f64, ic_index: usize) -> f64 {
+    let Some(name) = PROPERTY_NAMES.with(|n| n.borrow().get(ic_index).cloned()) else {
+        return PROPERTY_DEOPT;
+    };
+    if name != "length" { return PROPERTY_DEOPT; }
+    let Some(receiver) = decode_masked(receiver_slot) else { return PROPERTY_DEOPT };
+    if let Some(string) = receiver.as_string() {
+        return string.len() as f64;
+    }
+    let Some(object) = receiver.as_object() else { return PROPERTY_DEOPT };
+    if object.is_array() {
+        let value = object.borrow().properties().storage.get(0).cloned();
+        return match value.and_then(|v| v.as_number()) {
+            Some(n) => if n.is_nan() { f64::NAN } else { n },
+            None => PROPERTY_DEOPT,
+        };
+    }
+    if !object.is_ordinary() { return PROPERTY_DEOPT; }
+    let key: crate::property::PropertyKey = name.into();
+    walk_numeric_data(object, &key)
+}
+
+/// JIT-27b index tier-1: `receiver[key]` dense-array element
+/// without a Context. The key is accepted only as a plain numeric
+/// integer slot in `0 <= k < 2^32-1` (`-0` is index 0), where
+/// `to_property_key` is known to be `Index(k)` with no user code;
+/// masked/float/negative/NaN/oversized keys deopt and the
+/// interpreter runs the exact conversion (incl. `to_primitive`).
+/// Receiver and object must decode to the identical array exotic;
+/// the element must be dense and numeric (NaN canonicalized, `-0`
+/// preserved). Hole/sparse/out-of-bounds/non-numeric element and
+/// every non-array receiver deopt, so proto elements, getters,
+/// traps and undefined are materialized by the interpreter's full
+/// `__get__`, never skipped. Read-only; storage is read live on
+/// every call, so element/length mutation and dense->sparse
+/// transitions are seen immediately.
+#[must_use]
+pub fn jit_get_property_by_value(receiver_slot: f64, object_slot: f64, key_slot: f64) -> f64 {
+    if decode_masked(key_slot).is_some() { return PROPERTY_DEOPT; }
+    let k = key_slot;
+    if !k.is_finite() || k.trunc() != k || k < 0.0 || k >= 4_294_967_295.0 {
+        return PROPERTY_DEOPT;
+    }
+    let index = k as u32;
+    let Some(receiver) = decode_masked(receiver_slot) else { return PROPERTY_DEOPT };
+    let Some(object_value) = decode_masked(object_slot) else { return PROPERTY_DEOPT };
+    if !crate::JsValue::strict_equals(&receiver, &object_value) {
+        return PROPERTY_DEOPT;
+    }
+    let Some(object) = object_value.as_object() else { return PROPERTY_DEOPT };
+    if !object.is_array() { return PROPERTY_DEOPT; }
+    let element = object.borrow().properties().get_dense_property(index);
+    match element.and_then(|v| v.as_number()) {
+        Some(n) => if n.is_nan() { f64::NAN } else { n },
+        None => PROPERTY_DEOPT,
     }
 }
 
